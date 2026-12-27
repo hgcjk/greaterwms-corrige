@@ -1,111 +1,78 @@
-<div align="center">
-  <img src="static/img/logo.png" alt="GreaterWMS logo" width="200" height="auto" />
-  <h1>GreaterWMS</h1>
-  <h3>Open Source Warehouse Management System — Customized for Your Business</h3>
-</div>
+# GreaterWMS – version corrigée et étendue
 
-> ## 🎉 GreaterWMS 3.0 Released · Rebuilt with Bomiot
->
-> GreaterWMS 3.0 is now officially released, with its core fully **rebuilt** using [Bomiot](https://github.com/Bomiot/Bomiot). The Rust-based plugin architecture and app marketplace make custom development and feature extension more efficient.
->
-> 👉 **[Visit Bomiot to Learn More](https://github.com/Bomiot/Bomiot)**
+**WMS open source remis en état : comptabilité des stocks fiable, FIFO/FEFO, accès cloisonnés et 53 tests de régression.**
 
+> Ce dépôt est une version modifiée du projet open source [GreaterWMS](https://github.com/GreaterWMS/GreaterWMS) (v2.1.48, licence Apache 2.0). L'application d'origine n'est pas de moi. Mon travail : la déployer, simuler des flux d'entrepôt, documenter les anomalies et piloter leur correction. Le code des corrections et les tests ont été écrits avec l'aide d'IA (Claude et Gemini).
 
+**Stack** : Django 4.1 · Django REST Framework · SQLite · Vue 2 / Quasar 1 (web) · Vue 3 / Quasar 2 (PDA)
 
-## 🎬 Open Source Version Feature Video
+## Lire les changements
 
-Want to quickly understand what GreaterWMS can do? We've recorded a complete open-source feature demo, covering core workflows such as inbound, outbound, inventory management, and PDA scanning.
+| Étape | Contenu |
+| --- | --- |
+| Commit 1 | Code d'origine, sans modification |
+| Commit 2 | 17 anomalies corrigées, 27 tests |
+| Commit 3 | Jetons de session, rôles, lots et dates d'expiration, transactions, langues ; 53 tests au total |
 
-👉 **[Watch the GreaterWMS Open Source Version Feature Video](https://www.bilibili.com/video/BV1r1Em6QE5v/?vd_source=e27ed0e4cbc69fce7cb662cddc3ceae1)**
+Comparer le premier commit avec `main` montre exactement ce qui a changé.
 
-## 🔓 Why Choose GreaterWMS
+## Trois exemples
 
-Traditional commercial WMS software is often closed-source and difficult to extend with secondary development. Once an enterprise chooses such software, secondary development becomes bound to the original vendor, with high costs and long cycles. GreaterWMS was created to solve this problem — the author has worked in the supply chain industry for 15 years and knows firsthand that the industry lacks a **highly flexible, highly customizable** solution to deeply support enterprise business. GreaterWMS is designed **for customization**: whether you only need to build inventory or warehouse management, or need to integrate with IoT, ERP, and distribution systems, GreaterWMS can serve as your foundation platform.
+**FIFO faussé après un transfert.** Le prélèvement triait les lignes par identifiant. Déplacer une palette créait une nouvelle ligne, donc un nouvel identifiant : la marchandise la plus ancienne passait en dernier. Le tri utilise maintenant la date d'expiration, puis la date d'entrée.
 
-**Powered by the Bomiot Framework**
+**Reliquats écrasés.** Avec 10 pièces déjà en reliquat et 5 de plus, le total affichait 5 au lieu de 15. Le calcul est maintenant cumulatif, et les tests vérifient l'équilibre du stock :
+`en stock = commandable + commandé + à prélever + contrôle + bloqué + endommagé`.
 
-GreaterWMS 3.0 is now officially released, with its core fully **rebuilt** using [Bomiot](https://github.com/Bomiot/Bomiot). Bomiot's core is written in Rust, providing a plugin-based architecture, an app marketplace (extend via `pip install`), signal mechanisms, and more, making **custom development and feature extension more efficient**. It builds a new CLI-based software model that eliminates the need for manual environment configuration, making delivery more direct and efficient.
+**Commandes d'autres clients visibles.** Le portail client filtrait seulement dans le navigateur. Le filtre est maintenant appliqué par le serveur.
 
-👉 **[Visit Bomiot to Explore the Plugin Marketplace and Developer Docs](https://github.com/Bomiot/Bomiot)**
+## Principales corrections
 
-**Developer Documentation**
+| Domaine | Corrections | Fiches |
+| --- | --- | --- |
+| Stock et sorties | FIFO, reliquats, prélèvement partiel, numéros de commande en double, écritures annulées en cas d'erreur | 001, 004, 010, 011, 016, 017, 022, 025 |
+| Entrées et emplacements | traçabilité des transferts, emplacements vides, nettoyage des brouillons | 014, 015, 021 |
+| Inventaire | doubles comptages, écarts erronés, mélange entre entrepôts | 012, 013, 026 |
+| Sécurité | jetons de session de 24 h, rôles, cloisonnement des données, WebSocket | 002, 003, 009, 018, 019, 020 |
+| Interface | faux messages de succès, connexion après renommage, 11 langues | 005, 006, 007, 008, 024, 027 |
+| Nouveauté | numéros de lot et dates d'expiration (FEFO) | 023 |
 
-All developer documentation has been migrated to [Bomiot](https://github.com/Bomiot/Bomiot). Install it with the following command:
+Les fiches détaillées (problème, cause, décision, solution, vérification) sont dans [docs/issues](docs/issues/README.md), en chinois.
 
-```shell
-pip install bomiot
-```
+## Démarrage
 
-## 🎯 Customization Capabilities
+Prérequis : Python 3.10. Le site web est déjà compilé, Node.js n'est pas nécessaire.
 
-**Frontend-Backend Separation Architecture**
-
-The system uses a Django REST Framework backend + Quasar (Vue.js) frontend separated architecture, with APIs following the RESTful protocol. This design makes it very convenient to **add features or modify business logic**, allowing the frontend and backend to evolve independently.
-
-**Modular Business Design**
-
-The system organizes business logic by module (ASN receiving, DN shipping, inventory, storage locations, etc.), with each module having clear responsibilities. You can **modify or extend only the modules you need** without affecting other features.
-
-**Unified Multi-Platform and Flexible Extension**
-
-The OneAPP concept allows the same backend to serve multiple terminals such as PDAs, mobile apps, desktop, and websites. The frontend is based on the Quasar framework, and the code can be compiled into Web, Android, and PDA programs, and even WeChat Mini Programs.
-
-## 📦 Real-World Customization Scenarios
-
-GreaterWMS has been successfully customized and deployed across multiple industries:
-
-**Third-Party Logistics & Cloud Warehouses (3PL)**: Based on the native code, extended multi-warehouse cluster management, one-truck multi-warehouse sequential loading/unloading, cold-chain IoT temperature control, batch expiry management, multi-tenant cargo-owner isolation, and more. Native Milk-Run capabilities can be adapted so that line-haul vehicles stop at multiple warehouses sequentially for loading and unloading.
-
-**Pharmaceutical Distribution**: A custom batch management module enables automatic drug expiry alerts and integrates with IoT devices to monitor temperature and humidity, meeting GSP compliance requirements. After one pharmaceutical distribution enterprise went live, inventory turnover days dropped from 45 to 28.
-
-**Cold-Chain Warehousing**: Added temperature recording and alerting on top of the standard WMS, achieving full-chain temperature control traceability across cold storage and refrigerated trucks.
-
-**Cross-Border E-Commerce**: Developed international logistics and customs declaration integration interfaces to adapt to the special process needs of cross-border business.
-
-**Manufacturing**: Satisfied component traceability needs through batch management and FIFO control, and integrated with MES systems to implement pull-based material management. After an automotive parts enterprise adopted it, inventory turnover improved by 25%.
-
-## 🧭 Quick Start
-
-### Get the Code
-
-```bash
-git clone https://github.com/GreaterWMS/GreaterWMS.git
-cd GreaterWMS
-```
-
-### Backend Startup
-
-```bash
+```sh
+python -m venv .venv
+source .venv/bin/activate        # Windows : .venv\Scripts\activate
 pip install -r requirements.txt
-daphne -b 0.0.0.0 -p 8008 greaterwms.asgi:application
+python manage.py migrate
+python manage.py runserver 127.0.0.1:8008
 ```
 
-### Frontend Development
+Ouvrir `http://127.0.0.1:8008/` et créer un compte : des données de démonstration sont ajoutées automatiquement. Le port 8008 est obligatoire, le site web l'utilise pour appeler l'API.
 
-```bash
-cd templates
-npm install
-quasar dev
+## Tests
+
+```sh
+python manage.py test regression_tests
 ```
 
-**Request address configuration**: `templates/public/statics/baseurl.txt`
+Les tests utilisent une base temporaire. Ils passent par l'API : réception, rangement, commande, prélèvement, expédition, inventaire, droits d'accès.
 
-### Tech Stack
+## Limites connues
 
-- **Backend**: Python 3.8+ / Django 3.1+ / Django REST Framework
-- **Frontend**: Quasar 1.7.2+ / Vue 2.6+
-- **Database**: SQLite (default) / MySQL / PostgreSQL
+- SQLite ne verrouille pas les lignes : pour plusieurs utilisateurs simultanés, il faut PostgreSQL ou MySQL. Aucun test de charge n'a été fait.
+- L'application PDA a été testée dans un navigateur, pas sur un appareil réel ; elle doit être recompilée depuis `app/`.
+- Les traductions ajoutées n'ont pas été relues par des locuteurs natifs.
+- Réglages de développement (`DEBUG = True`) : ne pas exposer tel quel sur Internet.
 
-## 📬 Contact
+## Licence
 
-**Official Website**: [https://www.bomiot.com/](https://www.bomiot.com/)
+[Apache 2.0](LICENSE), comme le projet d'origine. README d'origine : [English](README.en.md) · [中文](README_CN.md).
 
-**Email**: dawnup888@163.com
+---
 
-**WeChat**: ts-Wlm
+**English** – A corrected and extended version of the open source GreaterWMS 2.1.48. I deployed it, simulated warehouse flows, documented the defects and directed the fixes, written with AI assistance (Claude, Gemini). The first commit is the untouched upstream code, so the diff shows every change.
 
-If you have customization needs, business cooperation intentions, or wish to consult about secondary development, feel free to contact us through the channels above.
-
-## License
-
-Apache 2.0
+**中文** – 开源仓库系统 GreaterWMS 2.1.48 的修正扩展版。我负责部署、模拟业务、记录问题和主导修正，代码在 AI（Claude、Gemini）辅助下完成。第一个提交是未改动的上游源码。
