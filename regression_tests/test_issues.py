@@ -25,6 +25,7 @@ from goodsunit.models import ListModel as GoodsUnit
 from staff.models import ListModel as Staff
 from stock.models import StockBinModel, StockListModel
 from userprofile.models import Users
+from utils.draft_cleaner import clean_expired_drafts
 
 GOODS = 'A00001'
 CUSTOMER = 'Customer Name-1'
@@ -40,11 +41,12 @@ class Warehouse:
         reply = test.client.post('/register/', json.dumps({'name': name, 'password1': 'pw12345', 'password2': 'pw12345'}),
                                  content_type='application/json').json()
         self.openid = reply['data']['openid']
+        self.token = reply['data']['token']
         self.operator = str(reply['data']['user_id'])
 
     def call(self, method, url, data=None):
         reply = getattr(self.test.client, method)(url, data if method == 'get' else json.dumps(data or {}),
-                                                  content_type='application/json', HTTP_TOKEN=self.openid,
+                                                  content_type='application/json', HTTP_TOKEN=self.token,
                                                   HTTP_OPERATOR=self.operator)
         return reply.json()
 
@@ -195,7 +197,7 @@ class IssueTests(TestCase):
         buffer = io.BytesIO()
         pd.DataFrame([values]).to_excel(buffer, index=False)
         self.client.post('/uploadfile/goodslistfile/', {'file': SimpleUploadedFile('g.xlsx', buffer.getvalue())},
-                         HTTP_TOKEN=self.a.openid, HTTP_OPERATOR=self.a.operator, HTTP_LANGUAGE='en-US')
+                         HTTP_TOKEN=self.a.token, HTTP_OPERATOR=self.a.operator, HTTP_LANGUAGE='en-US')
         self.assertFalse(GoodsUnit.objects.filter(openid=self.a.openid, goods_unit='Box').exists(), '上传没有真正执行')
         self.assertEqual(GoodsUnit.objects.filter(openid=b.openid).count(), before)
 
@@ -391,7 +393,11 @@ class IssueTests(TestCase):
                 model.objects.filter(id=old).update(create_time=now - timedelta(days=2))
                 model.objects.filter(id=new).update(create_time=now - timedelta(hours=2))
                 with mock.patch('django.utils.timezone.now', return_value=now):
+                    # 第二轮（issues/021）：查询只查不删，清理由 clean_drafts 命令或新建单据时完成
+                    # 这里直接调函数：模拟的"现在"早于令牌签发时间，不影响清理逻辑
                     self.a.ok('get', url)
+                    self.assertEqual(model.objects.count(), 2)
+                    clean_expired_drafts(openid=self.a.openid)
                 self.assertEqual(list(model.objects.values_list('id', flat=True)), [new])
 
     # 016

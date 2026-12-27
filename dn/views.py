@@ -22,16 +22,151 @@ from driver.models import DispatchListModel as driverdispatch
 from scanner.models import ListModel as scanner
 from cyclecount.models import QTYRecorder as qtychangerecorder
 from cyclecount.models import CyclecountModeDayModel as cyclecount
-from django.db.models import Q
-from django.db.models import Sum
+from django.db import transaction
+from django.db.models import F, Q, Sum
 from utils.md5 import Md5
 from utils.order_code import next_order_code
+from utils.draft_cleaner import clean_expired_drafts
+from cyclecount.services import sync_day_line
 from .serializers import FileListRenderSerializer, FileDetailRenderSerializer
 from django.http import StreamingHttpResponse
 from django.utils import timezone
 from .files import FileListRenderCN, FileListRenderEN, FileDetailRenderCN, FileDetailRenderEN
 from rest_framework.settings import api_settings
 from staff.models import ListModel as staff
+
+
+def _scope_customer_qs(request, qs):
+    op = getattr(request, 'operator_staff', None)
+    if op is not None and op.staff_type == 'Customer':
+        return qs.filter(customer=op.staff_name)
+    return qs
+
+
+def _resolve_operator_name(request):
+    op = getattr(request, 'operator_staff', None)
+    if op is not None:
+        return op.staff_name
+    st = staff.objects.filter(openid=request.auth.openid, id=request.META.get('HTTP_OPERATOR')).first()
+    return st.staff_name if st else ''
+
+
+def _is_truthy_flag(val):
+    if isinstance(val, bool):
+        return val
+    if val is None:
+        return False
+    return str(val).strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def _create_short_pick_backorder(openid, qs, short_pick, staff_name):
+    """
+    When create_back_order=True on partial pick:
+    1. Open an unconfirmed CyclecountModeDayModel line on each short-picked bin for physical verification.
+    2. Split the unpicked quantities into a new status-2 back-order DN (back_order_label=True) and
+       reserve ordered_stock / back_order_stock instead of returning them to can_order_stock.
+    """
+    if not short_pick:
+        return ''
+    cur_date = timezone.now().date()
+    short_by_goods = {}
+    for item in short_pick:
+        b_name = item['bin_name']
+        g_code = item['goods_code']
+        s_qty = int(item['short_qty'])
+        if s_qty <= 0:
+            continue
+        short_by_goods[g_code] = short_by_goods.get(g_code, 0) + s_qty
+        if not cyclecount.objects.filter(
+            openid=openid,
+            bin_name=b_name,
+            goods_code=g_code,
+            cyclecount_status=0,
+            create_time__gte=cur_date,
+        ).exists():
+            bin_total = stockbin.objects.filter(
+                openid=openid, bin_name=b_name, goods_code=g_code
+            ).aggregate(sum=Sum('goods_qty'))['sum'] or 0
+            cyclecount.objects.create(
+                openid=openid,
+                bin_name=b_name,
+                goods_code=g_code,
+                goods_qty=bin_total,
+                physical_inventory=0,
+                difference=0,
+                creater=str(staff_name),
+                t_code=Md5.md5(f'{openid}:{b_name}:{g_code}:{cur_date}:shortpick'),
+            )
+    if not short_by_goods:
+        return ''
+    back_order_dn_code = next_order_code(DnListModel, 'dn_code', 'DN', openid)
+    bar_code = Md5.md5(back_order_dn_code)
+    back_details = []
+    back_weights = []
+    back_volumes = []
+    back_costs = []
+    for g_code, s_qty in short_by_goods.items():
+        stk = stocklist.objects.select_for_update().filter(openid=openid, goods_code=g_code).first()
+        if stk:
+            stk.can_order_stock -= s_qty
+            stk.ordered_stock += s_qty
+            stk.back_order_stock += s_qty
+            stk.save()
+        g_obj = goods.objects.filter(openid=openid, goods_code=g_code, is_delete=False).first()
+        g_desc = g_obj.goods_desc if g_obj else ''
+        w = round((g_obj.goods_weight * s_qty) / 1000, 4) if g_obj else 0
+        vol = round(g_obj.unit_volume * s_qty, 4) if g_obj else 0
+        cost = round(g_obj.goods_price * s_qty, 2) if g_obj else 0
+        orig_detail = DnDetailModel.objects.select_for_update().filter(
+            openid=openid, dn_code=qs.dn_code, goods_code=g_code, is_delete=False
+        ).first()
+        if orig_detail:
+            orig_detail.goods_qty = max(orig_detail.goods_qty - s_qty, orig_detail.picked_qty)
+            orig_detail.goods_weight = max(round(orig_detail.goods_weight - w, 4), 0)
+            orig_detail.goods_volume = max(round(orig_detail.goods_volume - vol, 4), 0)
+            orig_detail.goods_cost = max(round(orig_detail.goods_cost - cost, 2), 0)
+            orig_detail.save()
+        back_details.append(DnDetailModel(
+            dn_code=back_order_dn_code,
+            dn_status=2,
+            customer=qs.customer,
+            goods_code=g_code,
+            goods_desc=g_desc,
+            goods_qty=s_qty,
+            goods_weight=w,
+            goods_volume=vol,
+            goods_cost=cost,
+            creater=str(staff_name),
+            back_order_label=True,
+            openid=openid,
+        ))
+        back_weights.append(w)
+        back_volumes.append(vol)
+        back_costs.append(cost)
+    bo_weight = sumOfList(back_weights, len(back_weights))
+    bo_volume = sumOfList(back_volumes, len(back_volumes))
+    bo_cost = sumOfList(back_costs, len(back_costs))
+    qs.total_weight = max(round(qs.total_weight - bo_weight, 4), 0)
+    qs.total_volume = max(round(qs.total_volume - bo_volume, 4), 0)
+    qs.total_cost = max(round(qs.total_cost - bo_cost, 2), 0)
+    # 只存合计：PDA 逐行提交时 qs.dn_status 已在内存里改成 4，但整单可能还没拣完
+    qs.save(update_fields=['total_weight', 'total_volume', 'total_cost', 'update_time'])
+    DnListModel.objects.create(
+        openid=openid,
+        dn_code=back_order_dn_code,
+        dn_status=2,
+        total_weight=bo_weight,
+        total_volume=bo_volume,
+        total_cost=bo_cost,
+        customer=qs.customer,
+        creater=str(staff_name),
+        bar_code=bar_code,
+        back_order_label=True,
+        transportation_fee=qs.transportation_fee,
+    )
+    DnDetailModel.objects.bulk_create(back_details, batch_size=100)
+    scanner.objects.create(openid=openid, mode="DN", code=back_order_dn_code, bar_code=bar_code)
+    return back_order_dn_code
 
 class DnListViewSet(viewsets.ModelViewSet):
     """
@@ -63,20 +198,13 @@ class DnListViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         id = self.get_project()
         if self.request.user:
-            empty_qs = DnListModel.objects.filter(
-                Q(openid=self.request.auth.openid, dn_status=1, is_delete=False) & Q(customer=''))
-            cur_date = timezone.now()
-            date_check = relativedelta(days=1)
-            if len(empty_qs) > 0:
-                for i in range(len(empty_qs)):
-                    if empty_qs[i].create_time <= cur_date - date_check:
-                        empty_qs[i].delete()
             if id is None:
-                return DnListModel.objects.filter(
+                qs = DnListModel.objects.filter(
                     Q(openid=self.request.auth.openid, is_delete=False) & ~Q(customer=''))
             else:
-                return DnListModel.objects.filter(
+                qs = DnListModel.objects.filter(
                     Q(openid=self.request.auth.openid, id=id, is_delete=False) & ~Q(customer=''))
+            return _scope_customer_qs(self.request, qs)
         else:
             return DnListModel.objects.none()
 
@@ -92,8 +220,10 @@ class DnListViewSet(viewsets.ModelViewSet):
         else:
             return self.http_method_not_allowed(request=self.request)
 
+    @transaction.atomic
     def create(self, request, *args, **kwargs):
-        data = self.request.data
+        clean_expired_drafts(openid=self.request.auth.openid)
+        data = self.request.data.copy() if hasattr(self.request.data, 'copy') else dict(self.request.data)
         data['openid'] = self.request.auth.openid
         custom_dn = self.request.GET.get('custom_dn', '')
         if custom_dn:
@@ -111,6 +241,7 @@ class DnListViewSet(viewsets.ModelViewSet):
         headers = self.get_success_headers(serializer.data)
         return Response(serializer.data, status=200, headers=headers)
 
+    @transaction.atomic
     def destroy(self, request, pk):
         qs = self.get_object()
         if qs.openid != self.request.auth.openid:
@@ -161,9 +292,10 @@ class DnDetailViewSet(viewsets.ModelViewSet):
         id = self.get_project()
         if self.request.user:
             if id is None:
-                return DnDetailModel.objects.filter(openid=self.request.auth.openid, is_delete=False)
+                qs = DnDetailModel.objects.filter(openid=self.request.auth.openid, is_delete=False)
             else:
-                return DnDetailModel.objects.filter(openid=self.request.auth.openid, id=id, is_delete=False)
+                qs = DnDetailModel.objects.filter(openid=self.request.auth.openid, id=id, is_delete=False)
+            return _scope_customer_qs(self.request, qs)
         else:
             return DnDetailModel.objects.none()
 
@@ -177,6 +309,7 @@ class DnDetailViewSet(viewsets.ModelViewSet):
         else:
             return self.http_method_not_allowed(request=self.request)
 
+    @transaction.atomic
     def create(self, request, *args, **kwargs):
         data = self.request.data
         if DnListModel.objects.filter(openid=self.request.auth.openid, dn_code=str(data['dn_code']), is_delete=False).exists():
@@ -296,6 +429,7 @@ class DnDetailViewSet(viewsets.ModelViewSet):
         else:
             raise APIException({"detail": "DN Code does not exists"})
 
+    @transaction.atomic
     def update(self, request, *args, **kwargs):
         data = self.request.data
         if DnListModel.objects.filter(openid=self.request.auth.openid, dn_code=str(data['dn_code']),
@@ -425,6 +559,7 @@ class DnDetailViewSet(viewsets.ModelViewSet):
         else:
             raise APIException({"detail": "DN Code has been Confirmed or does not exists"})
 
+    @transaction.atomic
     def destroy(self, request, pk):
         qs = self.get_object()
         if qs.openid != self.request.auth.openid:
@@ -470,9 +605,10 @@ class DnViewPrintViewSet(viewsets.ModelViewSet):
         id = self.get_project()
         if self.request.user:
             if id is None:
-                return DnListModel.objects.filter(openid=self.request.auth.openid, is_delete=False)
+                qs = DnListModel.objects.filter(openid=self.request.auth.openid, is_delete=False)
             else:
-                return DnListModel.objects.filter(openid=self.request.auth.openid, id=id, is_delete=False)
+                qs = DnListModel.objects.filter(openid=self.request.auth.openid, id=id, is_delete=False)
+            return _scope_customer_qs(self.request, qs)
         else:
             return DnListModel.objects.none()
 
@@ -544,27 +680,26 @@ class DnNewOrderViewSet(viewsets.ModelViewSet):
         else:
             return self.http_method_not_allowed(request=self.request)
 
+    @transaction.atomic
     def create(self, request, pk):
-        qs = self.get_object()
+        qs = DnListModel.objects.select_for_update().get(pk=self.get_object().pk)
         if qs.openid != self.request.auth.openid:
             raise APIException({"detail": "Cannot delete data which not yours"})
         else:
             if qs.dn_status == 1:
-                dn_detail_list = DnDetailModel.objects.filter(openid=self.request.auth.openid, dn_code=qs.dn_code,
+                dn_detail_list = DnDetailModel.objects.select_for_update().filter(openid=self.request.auth.openid, dn_code=qs.dn_code,
                                                               dn_status=1, is_delete=False)
                 if dn_detail_list.exists():
                     qs.dn_status = 2
                     for i in range(len(dn_detail_list)):
-                        if stocklist.objects.filter(openid=self.request.auth.openid,
+                        if not stocklist.objects.filter(openid=self.request.auth.openid,
                                                     goods_code=str(dn_detail_list[i].goods_code)).exists():
-                            pass
-                        else:
                             goods_detail = goods.objects.filter(openid=self.request.auth.openid, goods_code=str(dn_detail_list[i].goods_code)).first()
                             stocklist.objects.create(openid=self.request.auth.openid,
                                                      goods_code=str(dn_detail_list[i].goods_code),
                                                      goods_desc=goods_detail.goods_desc,
                                                      supplier=goods_detail.goods_supplier)
-                        goods_qty_change = stocklist.objects.filter(openid=self.request.auth.openid,
+                        goods_qty_change = stocklist.objects.select_for_update().filter(openid=self.request.auth.openid,
                                                                     goods_code=str(
                                                                         dn_detail_list[i].goods_code)).first()
                         goods_qty_change.can_order_stock = goods_qty_change.can_order_stock - dn_detail_list[i].goods_qty
@@ -614,30 +749,35 @@ class DnOrderReleaseViewSet(viewsets.ModelViewSet):
         else:
             return self.http_method_not_allowed(request=self.request)
 
+    @transaction.atomic
     def create(self, request, *args, **kwargs):
-        qs = self.get_queryset()
-        staff_name = staff.objects.filter(openid=self.request.auth.openid,
-                                          id=self.request.META.get('HTTP_OPERATOR')).first().staff_name
+        qs = list(self.get_queryset().select_for_update())
+        staff_name = _resolve_operator_name(self.request)
         release_result = [self.release_order(order, staff_name) for order in qs]
         return Response({"detail": "success", "release_result": release_result}, status=200)
 
+    @transaction.atomic
     def update(self, request, pk):
-        qs = self.get_object()
+        qs = DnListModel.objects.select_for_update().get(pk=self.get_object().pk)
         if qs.dn_status == 2:
-            staff_name = staff.objects.filter(openid=self.request.auth.openid,
-                                              id=self.request.META.get('HTTP_OPERATOR')).first().staff_name
+            staff_name = _resolve_operator_name(self.request)
             return Response({"detail": "success", "release_result": [self.release_order(qs, staff_name)]}, status=200)
         else:
             raise APIException({"detail": "This Order Does Not in Release Status"})
 
+    @transaction.atomic
     def release_order(self, qs, staff_name):
         """
-        给一张发货单分配库位，返回分配结果。批量（create）和单张（update）共用。
+        给一张发货单分配库位（FEFO：先到期先出，自动排除已过期批次），返回分配结果。批量（create）和单张（update）共用。
         result: all 全部分配 / partial 部分分配 / none_to_backorder 整单转欠货 / none 欠货单仍然无货
         """
-        dn_detail_list = DnDetailModel.objects.filter(openid=self.request.auth.openid,
-                                                      dn_code=qs.dn_code,
-                                                      dn_status=2, is_delete=False)
+        today = timezone.now().date()
+        dn_detail_list = list(DnDetailModel.objects.select_for_update().filter(
+            openid=self.request.auth.openid,
+            dn_code=qs.dn_code,
+            dn_status=2,
+            is_delete=False,
+        ))
         picking_list = []
         picking_list_label = 0
         back_order_list = []
@@ -665,21 +805,20 @@ class DnOrderReleaseViewSet(viewsets.ModelViewSet):
                                          goods_desc=goods_detail.goods_desc,
                                          ordered_stock=int(dn_detail_list[i].goods_qty),
                                          can_order_stock=0 - int(dn_detail_list[i].goods_qty))
-            goods_qty_change = stocklist.objects.filter(openid=self.request.auth.openid,
+            goods_qty_change = stocklist.objects.select_for_update().filter(openid=self.request.auth.openid,
                                                         goods_code=str(
                                                             dn_detail_list[i].goods_code)).first()
-            goods_bin_stock_list = stockbin.objects.filter(openid=self.request.auth.openid,
-                                                           goods_code=str(dn_detail_list[i].goods_code),
-                                                           bin_property="Normal", goods_qty__gt=0).order_by('create_time', 'id')
+            goods_bin_stock_list = list(stockbin.objects.select_for_update().filter(
+                openid=self.request.auth.openid,
+                goods_code=str(dn_detail_list[i].goods_code),
+                bin_property="Normal",
+                goods_qty__gt=0,
+            ).exclude(expiry_date__lt=today).order_by(F('expiry_date').asc(nulls_last=True), 'create_time', 'id'))
             release_lines.append({
                 "goods_code": dn_detail_list[i].goods_code,
                 "need_qty": dn_detail_list[i].goods_qty
             })
-            can_pick_qty = goods_qty_change.onhand_stock - \
-                           goods_qty_change.inspect_stock - \
-                           goods_qty_change.hold_stock - \
-                           goods_qty_change.damage_stock - \
-                           goods_qty_change.pick_stock
+            can_pick_qty = sum(max(b.goods_qty - b.pick_qty, 0) for b in goods_bin_stock_list)
             if can_pick_qty > 0:
                 if dn_detail_list[i].goods_qty > can_pick_qty:
                     if qs.back_order_label is False:
@@ -699,6 +838,8 @@ class DnOrderReleaseViewSet(viewsets.ModelViewSet):
                                                                          j].goods_code,
                                                                      pick_qty=bin_can_pick_qty,
                                                                      creater=str(staff_name),
+                                                                     batch_no=goods_bin_stock_list[j].batch_no,
+                                                                     expiry_date=goods_bin_stock_list[j].expiry_date,
                                                                      t_code=goods_bin_stock_list[j].t_code))
                                 picking_list_label = 1
                                 dn_pick_qty = dn_pick_qty + bin_can_pick_qty
@@ -764,6 +905,8 @@ class DnOrderReleaseViewSet(viewsets.ModelViewSet):
                                                                          j].goods_code,
                                                                      pick_qty=bin_can_pick_qty,
                                                                      creater=str(staff_name),
+                                                                     batch_no=goods_bin_stock_list[j].batch_no,
+                                                                     expiry_date=goods_bin_stock_list[j].expiry_date,
                                                                      t_code=goods_bin_stock_list[j].t_code))
                                 picking_list_label = 1
                                 dn_pick_qty = dn_pick_qty + bin_can_pick_qty
@@ -827,6 +970,8 @@ class DnOrderReleaseViewSet(viewsets.ModelViewSet):
                                                                      goods_code=goods_bin_stock_list[j].goods_code,
                                                                      pick_qty=bin_can_pick_qty,
                                                                      creater=str(staff_name),
+                                                                     batch_no=goods_bin_stock_list[j].batch_no,
+                                                                     expiry_date=goods_bin_stock_list[j].expiry_date,
                                                                      t_code=goods_bin_stock_list[j].t_code))
                                 picking_list_label = 1
                                 dn_detail_list[i].pick_qty = dn_detail_list[i].pick_qty + bin_can_pick_qty
@@ -845,6 +990,8 @@ class DnOrderReleaseViewSet(viewsets.ModelViewSet):
                                                                      goods_code=goods_bin_stock_list[j].goods_code,
                                                                      pick_qty=bin_can_pick_qty,
                                                                      creater=str(staff_name),
+                                                                     batch_no=goods_bin_stock_list[j].batch_no,
+                                                                     expiry_date=goods_bin_stock_list[j].expiry_date,
                                                                      t_code=goods_bin_stock_list[j].t_code))
                                 picking_list_label = 1
                                 dn_detail_list[i].pick_qty = dn_detail_list[i].pick_qty + bin_can_pick_qty
@@ -881,6 +1028,8 @@ class DnOrderReleaseViewSet(viewsets.ModelViewSet):
                                                                      goods_code=goods_bin_stock_list[j].goods_code,
                                                                      pick_qty=bin_can_pick_qty,
                                                                      creater=str(staff_name),
+                                                                     batch_no=goods_bin_stock_list[j].batch_no,
+                                                                     expiry_date=goods_bin_stock_list[j].expiry_date,
                                                                      t_code=goods_bin_stock_list[j].t_code))
                                 picking_list_label = 1
                                 dn_detail_list[i].pick_qty = dn_detail_list[i].pick_qty + \
@@ -901,6 +1050,8 @@ class DnOrderReleaseViewSet(viewsets.ModelViewSet):
                                                                      goods_code=goods_bin_stock_list[j].goods_code,
                                                                      pick_qty=bin_can_pick_qty,
                                                                      creater=str(staff_name),
+                                                                     batch_no=goods_bin_stock_list[j].batch_no,
+                                                                     expiry_date=goods_bin_stock_list[j].expiry_date,
                                                                      t_code=goods_bin_stock_list[j].t_code))
                                 picking_list_label = 1
                                 dn_detail_list[i].pick_qty = dn_detail_list[i].pick_qty + bin_can_pick_qty
@@ -924,6 +1075,8 @@ class DnOrderReleaseViewSet(viewsets.ModelViewSet):
                                                                      goods_code=goods_bin_stock_list[j].goods_code,
                                                                      pick_qty=dn_need_pick_qty,
                                                                      creater=str(staff_name),
+                                                                     batch_no=goods_bin_stock_list[j].batch_no,
+                                                                     expiry_date=goods_bin_stock_list[j].expiry_date,
                                                                      t_code=goods_bin_stock_list[j].t_code))
                                 picking_list_label = 1
                                 dn_detail_list[i].pick_qty = dn_detail_list[i].pick_qty + dn_need_pick_qty
@@ -1204,24 +1357,27 @@ class DnPickedViewSet(viewsets.ModelViewSet):
         else:
             return self.http_method_not_allowed(request=self.request)
 
+    @transaction.atomic
     def create(self, request, pk):
-        delete_data = stockbin.objects.filter(openid=self.request.auth.openid,
+        delete_data = stockbin.objects.select_for_update().filter(openid=self.request.auth.openid,
                                                    goods_qty=0,
                                                    pick_qty=0,
                                                    picked_qty=0)
         if delete_data.exists():
             for i in delete_data:
                 i.delete()
-        qs = self.get_object()
+        qs = DnListModel.objects.select_for_update().get(pk=self.get_object().pk)
         if qs.dn_status != 3:
             raise APIException({"detail": "This dn Status Not Pre Pick"})
         else:
             data = self.request.data
             for i in range(len(data['goodsData'])):
-                pick_qty_change = PickingListModel.objects.filter(openid=self.request.auth.openid,
+                pick_qty_change = PickingListModel.objects.select_for_update().filter(openid=self.request.auth.openid,
                                                                   dn_code=str(data['dn_code']),
                                                                   picking_status=0,
                                                                   t_code=str(data['goodsData'][i].get('t_code'))).first()
+                if not pick_qty_change:
+                    raise APIException({"detail": "Picking List Item Not Found"})
                 if int(data['goodsData'][i].get('pick_qty')) < 0:
                     raise APIException({"detail": str(data['goodsData'][i].get('goods_code')) + " Picked Qty Must >= 0"})
                 else:
@@ -1231,18 +1387,17 @@ class DnPickedViewSet(viewsets.ModelViewSet):
                         continue
             qs.dn_status = 4
             short_pick = []
-            staff_name = staff.objects.filter(openid=self.request.auth.openid,
-                                              id=self.request.META.get('HTTP_OPERATOR')).first().staff_name
+            staff_name = _resolve_operator_name(self.request)
             for j in range(len(data['goodsData'])):
-                goods_qty_change = stocklist.objects.filter(openid=self.request.auth.openid,
+                goods_qty_change = stocklist.objects.select_for_update().filter(openid=self.request.auth.openid,
                                                             goods_code=str(data['goodsData'][j].get('goods_code'))).first()
-                dn_detail = DnDetailModel.objects.filter(openid=self.request.auth.openid,
+                dn_detail = DnDetailModel.objects.select_for_update().filter(openid=self.request.auth.openid,
                                                          dn_code=str(data['dn_code']),
                                                          customer=str(data['customer']),
                                                          goods_code=str(data['goodsData'][j].get('goods_code'))).first()
-                bin_qty_change = stockbin.objects.filter(openid=self.request.auth.openid,
+                bin_qty_change = stockbin.objects.select_for_update().filter(openid=self.request.auth.openid,
                                                          t_code=str(data['goodsData'][j].get('t_code'))).first()
-                pick_qty_change = PickingListModel.objects.filter(openid=self.request.auth.openid,
+                pick_qty_change = PickingListModel.objects.select_for_update().filter(openid=self.request.auth.openid,
                                                                   dn_code=str(data['dn_code']),
                                                                   picking_status=0,
                                                                   t_code=str(data['goodsData'][j].get('t_code'))).first()
@@ -1255,16 +1410,6 @@ class DnPickedViewSet(viewsets.ModelViewSet):
                                                  store_code=bin_qty_change.t_code,
                                                  creater=str(staff_name)
                                                  )
-                cur_date = timezone.now().date()
-                bin_stock = stockbin.objects.filter(openid=self.request.auth.openid,
-                                                    bin_name=bin_qty_change.bin_name,
-                                                    goods_code=bin_qty_change.goods_code,
-                                                    ).aggregate(sum=Sum('goods_qty'))["sum"]
-                cycle_qty = bin_stock - int(data['goodsData'][j].get('pick_qty'))
-                cyclecount.objects.filter(openid=self.request.auth.openid,
-                                          bin_name=bin_qty_change.bin_name,
-                                          goods_code=bin_qty_change.goods_code,
-                                          create_time__gte=cur_date).update(goods_qty=cycle_qty)
                 if int(data['goodsData'][j].get('pick_qty')) == pick_qty_change.pick_qty:
                     goods_qty_change.onhand_stock = goods_qty_change.onhand_stock - int(data['goodsData'][j].get('pick_qty'))
                     goods_qty_change.pick_stock = goods_qty_change.pick_stock - int(data['goodsData'][j].get('pick_qty'))
@@ -1296,6 +1441,7 @@ class DnPickedViewSet(viewsets.ModelViewSet):
                     goods_qty_change.save()
                     pick_qty_change.save()
                     bin_qty_change.save()
+                sync_day_line(self.request.auth.openid, bin_qty_change.bin_name, bin_qty_change.goods_code, create=False)
                 dn_detail.picked_qty = dn_detail.picked_qty + int(data['goodsData'][j].get('pick_qty'))
                 if dn_detail.dn_status == 3:
                     dn_detail.dn_status = 4
@@ -1304,10 +1450,20 @@ class DnPickedViewSet(viewsets.ModelViewSet):
                 dn_detail.save()
             if DnDetailModel.objects.filter(openid=self.request.auth.openid, dn_code=str(data['dn_code']), dn_status=3).exists() is False:
                 qs.save()
-            return Response({"Detail": "success", "short_pick": short_pick}, status=200)
+            back_order_dn_code = ''
+            if short_pick and _is_truthy_flag(data.get('create_back_order', False)):
+                back_order_dn_code = _create_short_pick_backorder(
+                    self.request.auth.openid, qs, short_pick, staff_name
+                )
+            return Response({
+                "Detail": "success",
+                "short_pick": short_pick,
+                "back_order_dn_code": back_order_dn_code,
+            }, status=200)
 
+    @transaction.atomic
     def update(self, request, *args, **kwargs):
-        delete_data = stockbin.objects.filter(openid=self.request.auth.openid,
+        delete_data = stockbin.objects.select_for_update().filter(openid=self.request.auth.openid,
                                               goods_qty=0,
                                               pick_qty=0,
                                               picked_qty=0)
@@ -1315,16 +1471,18 @@ class DnPickedViewSet(viewsets.ModelViewSet):
             for i in delete_data:
                 i.delete()
         data = self.request.data
-        qs = self.get_queryset().filter(dn_code=data['dn_code']).first()
-        if qs.dn_status != 3:
+        qs = self.get_queryset().select_for_update().filter(dn_code=data['dn_code']).first()
+        if not qs or qs.dn_status != 3:
             raise APIException({"detail": "This dn Status Not Pre Pick"})
         else:
             for i in range(len(data['goodsData'])):
-                pick_qty_change = PickingListModel.objects.filter(openid=self.request.auth.openid,
+                pick_qty_change = PickingListModel.objects.select_for_update().filter(openid=self.request.auth.openid,
                                                                   dn_code=str(data['dn_code']),
                                                                   picking_status=0,
                                                                   t_code=str(
                                                                       data['goodsData'][i].get('t_code'))).first()
+                if not pick_qty_change:
+                    raise APIException({"detail": "Picking List Item Not Found"})
                 if int(data['goodsData'][i].get('picked_qty')) < 0:
                     raise APIException(
                         {"detail": str(data['goodsData'][i].get('goods_code')) + " Picked Qty Must >= 0"})
@@ -1337,19 +1495,18 @@ class DnPickedViewSet(viewsets.ModelViewSet):
                         continue
             qs.dn_status = 4
             short_pick = []
-            staff_name = staff.objects.filter(openid=self.request.auth.openid,
-                                              id=self.request.META.get('HTTP_OPERATOR')).first().staff_name
+            staff_name = _resolve_operator_name(self.request)
             for j in range(len(data['goodsData'])):
-                goods_qty_change = stocklist.objects.filter(openid=self.request.auth.openid,
+                goods_qty_change = stocklist.objects.select_for_update().filter(openid=self.request.auth.openid,
                                                             goods_code=str(
                                                                 data['goodsData'][j].get('goods_code'))).first()
-                dn_detail = DnDetailModel.objects.filter(openid=self.request.auth.openid,
+                dn_detail = DnDetailModel.objects.select_for_update().filter(openid=self.request.auth.openid,
                                                          dn_code=str(data['dn_code']),
                                                          customer=str(data['customer']),
                                                          goods_code=str(data['goodsData'][j].get('goods_code'))).first()
-                bin_qty_change = stockbin.objects.filter(openid=self.request.auth.openid,
+                bin_qty_change = stockbin.objects.select_for_update().filter(openid=self.request.auth.openid,
                                                          t_code=str(data['goodsData'][j].get('t_code'))).first()
-                pick_qty_change = PickingListModel.objects.filter(openid=self.request.auth.openid,
+                pick_qty_change = PickingListModel.objects.select_for_update().filter(openid=self.request.auth.openid,
                                                                   dn_code=str(data['dn_code']),
                                                                   picking_status=0,
                                                                   t_code=str(
@@ -1363,16 +1520,6 @@ class DnPickedViewSet(viewsets.ModelViewSet):
                                                  store_code=bin_qty_change.t_code,
                                                  creater=str(staff_name)
                                                  )
-                cur_date = timezone.now().date()
-                bin_stock = stockbin.objects.filter(openid=self.request.auth.openid,
-                                                    bin_name=bin_qty_change.bin_name,
-                                                    goods_code=bin_qty_change.goods_code,
-                                                    ).aggregate(sum=Sum('goods_qty'))["sum"]
-                cycle_qty = bin_stock - int(data['goodsData'][j].get('picked_qty'))
-                cyclecount.objects.filter(openid=self.request.auth.openid,
-                                          bin_name=bin_qty_change.bin_name,
-                                          goods_code=bin_qty_change.goods_code,
-                                          create_time__gte=cur_date).update(goods_qty=cycle_qty)
                 if int(data['goodsData'][j].get('picked_qty')) == pick_qty_change.pick_qty:
                     goods_qty_change.onhand_stock = goods_qty_change.onhand_stock - int(
                         data['goodsData'][j].get('picked_qty'))
@@ -1410,6 +1557,7 @@ class DnPickedViewSet(viewsets.ModelViewSet):
                     goods_qty_change.save()
                     pick_qty_change.save()
                     bin_qty_change.save()
+                sync_day_line(self.request.auth.openid, bin_qty_change.bin_name, bin_qty_change.goods_code, create=False)
                 dn_detail.picked_qty = dn_detail.picked_qty + int(data['goodsData'][j].get('picked_qty'))
                 if dn_detail.pick_qty > 0:
                     dn_detail.pick_qty = 0
@@ -1422,7 +1570,16 @@ class DnPickedViewSet(viewsets.ModelViewSet):
                     DnDetailModel.objects.filter(openid=self.request.auth.openid, dn_code=str(data['dn_code']),
                                                  dn_status=3, is_delete=False).update(dn_status=4)
                     qs.save()
-            return Response({"Detail": "success", "short_pick": short_pick}, status=200)
+            back_order_dn_code = ''
+            if short_pick and _is_truthy_flag(data.get('create_back_order', False)):
+                back_order_dn_code = _create_short_pick_backorder(
+                    self.request.auth.openid, qs, short_pick, staff_name
+                )
+            return Response({
+                "Detail": "success",
+                "short_pick": short_pick,
+                "back_order_dn_code": back_order_dn_code,
+            }, status=200)
 
 class DnDispatchViewSet(viewsets.ModelViewSet):
     """
@@ -1454,8 +1611,9 @@ class DnDispatchViewSet(viewsets.ModelViewSet):
         else:
             return self.http_method_not_allowed(request=self.request)
 
+    @transaction.atomic
     def create(self, request, pk):
-        qs = self.get_object()
+        qs = DnListModel.objects.select_for_update().get(pk=self.get_object().pk)
         if qs.dn_status != 4:
             raise APIException({"detail": "This DN Status Not Picked"})
         else:
@@ -1544,8 +1702,9 @@ class DnPODViewSet(viewsets.ModelViewSet):
         else:
             return self.http_method_not_allowed(request=self.request)
 
+    @transaction.atomic
     def create(self, request, pk):
-        qs = self.get_object()
+        qs = DnListModel.objects.select_for_update().get(pk=self.get_object().pk)
         if qs.dn_status != 5:
             raise APIException({"detail": "This DN Status Not Intran-Sit"})
         else:
@@ -1627,20 +1786,13 @@ class FileListDownloadView(viewsets.ModelViewSet):
     def get_queryset(self):
         id = self.get_project()
         if self.request.user:
-            empty_qs = DnListModel.objects.filter(
-                Q(openid=self.request.auth.openid, dn_status=1, is_delete=False) & Q(customer=''))
-            cur_date = timezone.now()
-            date_check = relativedelta(days=1)
-            if len(empty_qs) > 0:
-                for i in range(len(empty_qs)):
-                    if empty_qs[i].create_time <= cur_date - date_check:
-                        empty_qs[i].delete()
             if id is None:
-                return DnListModel.objects.filter(
+                qs = DnListModel.objects.filter(
                     Q(openid=self.request.auth.openid, is_delete=False) & ~Q(customer=''))
             else:
-                return DnListModel.objects.filter(
+                qs = DnListModel.objects.filter(
                     Q(openid=self.request.auth.openid, id=id, is_delete=False) & ~Q(customer=''))
+            return _scope_customer_qs(self.request, qs)
         else:
             return DnListModel.objects.none()
 
@@ -1692,9 +1844,10 @@ class FileDetailDownloadView(viewsets.ModelViewSet):
         id = self.get_project()
         if self.request.user:
             if id is None:
-                return DnDetailModel.objects.filter(openid=self.request.auth.openid, is_delete=False)
+                qs = DnDetailModel.objects.filter(openid=self.request.auth.openid, is_delete=False)
             else:
-                return DnDetailModel.objects.filter(openid=self.request.auth.openid, id=id, is_delete=False)
+                qs = DnDetailModel.objects.filter(openid=self.request.auth.openid, id=id, is_delete=False)
+            return _scope_customer_qs(self.request, qs)
         else:
             return DnDetailModel.objects.none()
 

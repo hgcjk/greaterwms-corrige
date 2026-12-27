@@ -193,20 +193,27 @@ export default defineComponent({
               message: _this.$t('notice.mobile_userlogin.notice4')
             })
           } else {
-            _this.$axios.get(
-              _this.baseurl + '/staff/?staff_name=' + _this.staff_name + '&check_code=' + _this.check_code,
+            _this.$axios.post(
+              _this.baseurl + '/login/staff/',
+              {
+                openid: _this.openid,
+                staff_name: _this.staff_name,
+                check_code: _this.check_code
+              },
               {
                 headers: {
                   "Content-Type": 'application/json, charset="utf-8"',
-                  "token" : _this.openid,
                   "language" : _this.lang
                 }
               })
               .then((res) => {
-                if (res.data.count === 1) {
+                if (res.data.code === '200' && res.data.data) {
+                  if (typeof window !== 'undefined' && window.localStorage && res.data.data.token) {
+                    window.localStorage.setItem('pda_auth_token', res.data.data.token)
+                  }
                   _this.$store.commit('loginauth/loginAuth', '1')
-                  _this.$store.commit('loginauth/loginName',  _this.staff_name)
-                  _this.$store.commit('loginauth/loginId', res.data.results[0].id)
+                  _this.$store.commit('loginauth/loginName', res.data.data.staff_name || _this.staff_name)
+                  _this.$store.commit('loginauth/loginId', res.data.data.user_id)
                   _this.$q.notify({
                     message: _this.$t('notice.mobile_userlogin.notice6')
                   })
@@ -214,14 +221,14 @@ export default defineComponent({
                 } else {
                   _this.$q.notify({
                     type: 'negative',
-                    message: _this.$t('notice.mobile_userlogin.notice8')
+                    message: (res.data && res.data.detail) || _this.$t('notice.mobile_userlogin.notice8')
                   })
                 }
               })
               .catch((err) => {
                 _this.$q.notify({
                   type: 'negative',
-                  message: _this.$t('notice.mobile_userlogin.notice8')
+                  message: (err && err.detail) || _this.$t('notice.mobile_userlogin.notice8')
                 })
               })
           }
@@ -248,6 +255,9 @@ export default defineComponent({
           _this.$axios.post(_this.baseurl + '/login/', _this.adminlogin)
             .then((res) => {
               if (res.data.code === '200') {
+                if (typeof window !== 'undefined' && window.localStorage && res.data.data.token) {
+                  window.localStorage.setItem('pda_auth_token', res.data.data.token)
+                }
                 _this.$store.commit('settings/Openid', res.data.data.openid)
                 _this.$store.commit('loginauth/loginAuth', '1')
                 _this.$store.commit('loginauth/loginName', res.data.data.name)

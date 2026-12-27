@@ -10,6 +10,8 @@ def file_headers_bin():
         'picked_qty',
         'bin_size',
         'bin_property',
+        'batch_no',
+        'expiry_date',
         'create_time',
         'update_time'
     ]
@@ -24,6 +26,8 @@ def cn_data_header_bin():
         ('picked_qty', u'已拣货数量'),
         ('bin_size', u'库位尺寸'),
         ('bin_property', u'库位属性'),
+        ('batch_no', u'批次号'),
+        ('expiry_date', u'效期'),
         ('create_time', u'创建时间'),
         ('update_time', u'更新时间')
     ])
@@ -38,6 +42,8 @@ def en_data_header_bin():
         ('picked_qty', u'Picked Stock'),
         ('bin_size', u'Bin Size'),
         ('bin_property', u'Bin Property'),
+        ('batch_no', u'Batch No'),
+        ('expiry_date', u'Expiry Date'),
         ('create_time', u'Create Time'),
         ('update_time', u'Update Time')
     ])

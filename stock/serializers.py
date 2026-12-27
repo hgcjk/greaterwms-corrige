@@ -36,6 +36,8 @@ class StockBinGetSerializer(serializers.ModelSerializer):
     picked_qty = serializers.IntegerField(read_only=True, required=False)
     bin_size = serializers.CharField(read_only=True, required=False)
     bin_property = serializers.CharField(read_only=True, required=False)
+    batch_no = serializers.CharField(read_only=True, required=False)
+    expiry_date = serializers.DateField(read_only=True, required=False, format='%Y-%m-%d')
     qty = serializers.SerializerMethodField()
     t_code = serializers.CharField(read_only=True, required=False)
     create_time = serializers.DateTimeField(read_only=True, format='%Y-%m-%d %H:%M:%S')
@@ -69,6 +71,8 @@ class FileBinListRenderSerializer(serializers.ModelSerializer):
     picked_qty = serializers.IntegerField(read_only=False, required=False)
     bin_size = serializers.CharField(read_only=False, required=False)
     bin_property = serializers.CharField(read_only=False, required=False)
+    batch_no = serializers.CharField(read_only=False, required=False)
+    expiry_date = serializers.DateField(read_only=False, required=False, format='%Y-%m-%d')
     create_time = serializers.DateTimeField(read_only=True, format='%Y-%m-%d %H:%M:%S')
     update_time = serializers.DateTimeField(read_only=True, format='%Y-%m-%d %H:%M:%S')
 

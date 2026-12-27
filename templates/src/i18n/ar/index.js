@@ -359,6 +359,16 @@ export default {
     }
   },
   outbound: {
+    release_all: 'تم إنشاء قائمة الالتقاط لجميع الأصناف',
+    release_partial: 'تم تخصيص جزء من المخزون فقط، وتم تحويل الباقي إلى طلب متأخر',
+    release_none_to_backorder: 'لا يوجد مخزون متاح، تم تحويل الطلب بالكامل إلى طلب متأخر',
+    release_none: 'لا يزال لا يوجد مخزون متاح، لم يتم إنشاء قائمة التقاط',
+    release_line: 'المطلوب {need}، المخصص {picked}، المتأخر {back}',
+    release_empty: 'لا توجد طلبات بانتظار الإصدار',
+    short_pick: 'التقاط ناقص: تم إرجاع الفرق للمخزون المتاح دون إنشاء طلب متأخر',
+    short_pick_backorder: 'تم تحويل الفرق إلى طلب متأخر (تم تحديد الموقع للجرد):',
+    create_back_order_toggle: 'إنشاء طلب متأخر تلقائياً بالكمية الناقصة',
+    release_known: 'حسناً',
     dn: 'فاتورة',
     freshorder: 'قبل التسليم',
     neworder: 'فاتورة جديدة',
@@ -403,6 +413,8 @@ export default {
     view_stocklist: {
       goods_code: 'كود السلعة',
       goods_desc: 'وصف المنتج',
+      batch_no: 'رقم الدفعة',
+      expiry_date: 'تاريخ الانتهاء',
       goods_qty: 'المبلغ الكلي',
       onhand_stock: 'كمية في اليد',
       can_order_stock: 'الكمية التي يمكن طلبها',

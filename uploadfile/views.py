@@ -1,4 +1,5 @@
 from rest_framework import viewsets, views
+from django.db import transaction
 import pandas as pd
 import numpy as np
 from utils.datasolve import data_validate
@@ -50,6 +51,7 @@ class GoodlistfileViewSet(views.APIView):
             data_header = goodsfiles.en_data_header()
         return data_header
 
+    @transaction.atomic
     def post(self, request, *args, **kwargs):
         data_header = self.get_lang()
         files = self.request.FILES.get('file')
@@ -298,6 +300,7 @@ class SupplierfileViewSet(views.APIView):
             data_header = supplierfiles.en_data_header()
         return data_header
 
+    @transaction.atomic
     def post(self, request, *args, **kwargs):
         data_header = self.get_lang()
         files = self.request.FILES.get('file')
@@ -376,6 +379,7 @@ class CustomerfileViewSet(views.APIView):
             data_header = customerfiles.en_data_header()
         return data_header
 
+    @transaction.atomic
     def post(self, request, *args, **kwargs):
         data_header = self.get_lang()
         files = self.request.FILES.get('file')
@@ -441,6 +445,7 @@ class CapitalfileViewSet(views.APIView):
         else:
             return capital.objects.filter().none()
 
+    @transaction.atomic
     def post(self, request, *args, **kwargs):
         files = self.request.FILES.get('file')
         if files:
@@ -495,6 +500,7 @@ class FreightfileViewSet(views.APIView):
         else:
             return freight.objects.filter().none()
 
+    @transaction.atomic
     def post(self, request, *args, **kwargs):
         files = self.request.FILES.get('file')
         if files:
@@ -573,6 +579,7 @@ class GoodlistfileAddViewSet(views.APIView):
             data_header = goodsfiles.en_data_header()
         return data_header
 
+    @transaction.atomic
     def post(self, request, *args, **kwargs):
         data_header = self.get_lang()
         files = self.request.FILES.get('file')
@@ -815,6 +822,7 @@ class SupplierfileAddViewSet(views.APIView):
             data_header = supplierfiles.en_data_header()
         return data_header
 
+    @transaction.atomic
     def post(self, request, *args, **kwargs):
         data_header = self.get_lang()
         files = self.request.FILES.get('file')
@@ -903,6 +911,7 @@ class CustomerfileAddViewSet(views.APIView):
             data_header = customerfiles.en_data_header()
         return data_header
 
+    @transaction.atomic
     def post(self, request, *args, **kwargs):
         data_header = self.get_lang()
         files = self.request.FILES.get('file')
@@ -977,6 +986,7 @@ class CapitalfileAddViewSet(views.APIView):
         else:
             return capital.objects.filter().none()
 
+    @transaction.atomic
     def post(self, request, *args, **kwargs):
         files = self.request.FILES.get('file')
         if files:
@@ -1037,6 +1047,7 @@ class FreightfileAddViewSet(views.APIView):
         else:
             return freight.objects.filter().none()
 
+    @transaction.atomic
     def post(self, request, *args, **kwargs):
         files = self.request.FILES.get('file')
         if files:

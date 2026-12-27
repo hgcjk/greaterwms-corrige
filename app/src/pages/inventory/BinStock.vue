@@ -291,14 +291,13 @@ export default defineComponent({
           }).then(res => {
           cancelDataSubmit()
           InitData('')
-          if (!res.data.detail) {
-            $q.notify({
-              message: t('notice.mobile_binstock.notice6'),
-            })
-          }
+          $q.notify({
+            message: t('notice.mobile_binstock.notice6'),
+          })
         }).catch(err => {
           $q.notify({
-            message: t('notice.network_error'),
+            type: 'negative',
+            message: (err && err.detail) || t('notice.network_error'),
           })
         })
       }

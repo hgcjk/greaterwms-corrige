@@ -294,16 +294,15 @@ export default defineComponent({
               "operator" : operator.value
             }
           }).then(res => {
-          if (!res.data.detail) {
-            $q.notify({
-              message: t('notice.mobile_dn.notice13')
-            })
-          }
+          $q.notify({
+            message: t('notice.mobile_dn.notice13')
+          })
           cancelSubmitData()
           InitData('')
         }).catch(err => {
           $q.notify({
-            message: t('notice.network_error'),
+            type: 'negative',
+            message: (err && err.detail) || t('notice.network_error'),
           })
         })
       }

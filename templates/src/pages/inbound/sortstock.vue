@@ -49,6 +49,12 @@
              <q-td key="sorted_qty" :props="props">
                {{ props.row.sorted_qty }}
              </q-td>
+             <q-td key="batch_no" :props="props">
+               {{ props.row.batch_no || '-' }}
+             </q-td>
+             <q-td key="expiry_date" :props="props">
+               {{ props.row.expiry_date || '-' }}
+             </q-td>
              <q-td key="supplier" :props="props">
                {{ props.row.supplier }}
              </q-td>
@@ -105,7 +111,7 @@
              <q-tooltip>{{ $t('index.close') }}</q-tooltip>
            </q-btn>
          </q-bar>
-         <q-card-section style="max-height: 325px; width: 400px" class="scroll">
+         <q-card-section style="max-height: 360px; width: 420px" class="scroll">
            <q-input dense
                     outlined
                     square
@@ -141,6 +147,22 @@
               </q-select>
              </template>
            </q-input>
+           <q-input dense
+                    outlined
+                    square
+                    v-model="movedata.batch_no"
+                    :label="$t('stock.view_stocklist.batch_no')"
+                    style="margin-bottom: 8px"
+                    @keyup.enter="MoveToBinSubmit()" />
+           <q-input dense
+                    outlined
+                    square
+                    type="date"
+                    stack-label
+                    v-model="movedata.expiry_date"
+                    :label="$t('stock.view_stocklist.expiry_date')"
+                    style="margin-bottom: 5px"
+                    @keyup.enter="MoveToBinSubmit()" />
          </q-card-section>
          <div style="float: right; padding: 15px 15px 15px 0">
            <q-btn color="white" text-color="black" style="margin-right: 25px" @click="MoveToBinCancel()">{{ $t('cancel') }}</q-btn>
@@ -179,6 +201,8 @@ export default {
         { name: 'goods_desc', label: this.$t('goods.view_goodslist.goods_desc'), field: 'goods_desc', align: 'center' },
         { name: 'goods_actual_qty', label: this.$t('inbound.view_asn.goods_actual_qty'), field: 'goods_actual_qty', align: 'center' },
         { name: 'sorted_qty', label: this.$t('inbound.view_asn.sorted_qty'), field: 'sorted_qty', align: 'center' },
+        { name: 'batch_no', label: this.$t('stock.view_stocklist.batch_no'), field: 'batch_no', align: 'center' },
+        { name: 'expiry_date', label: this.$t('stock.view_stocklist.expiry_date'), field: 'expiry_date', align: 'center' },
         { name: 'supplier', label: this.$t('baseinfo.view_supplier.supplier_name'), field: 'supplier', align: 'center' },
         { name: 'creater', label: this.$t('creater'), field: 'creater', align: 'center' },
         { name: 'create_time', label: this.$t('createtime'), field: 'create_time', align: 'center' },
@@ -313,7 +337,7 @@ export default {
     MoveToBin (e) {
       var _this = this
       _this.moveForm = true
-      _this.movedata = e
+      _this.movedata = Object.assign({ bin_name: '', qty: '', batch_no: e.batch_no || '', expiry_date: e.expiry_date || '' }, e)
     },
     MoveToBinSubmit () {
       var _this = this

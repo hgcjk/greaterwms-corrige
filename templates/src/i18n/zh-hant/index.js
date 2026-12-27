@@ -359,6 +359,16 @@ export default {
     }
   },
   outbound: {
+    release_all: '已全部生成揀貨單',
+    release_partial: '只分配到一部分庫存，缺少的已轉為欠貨單',
+    release_none_to_backorder: '沒有可分配的庫存，未生成揀貨單，整單已轉為欠貨單',
+    release_none: '仍然沒有可分配的庫存，未生成揀貨單',
+    release_line: '需要 {need}，分配 {picked}，欠 {back}',
+    release_empty: '沒有待生成揀貨單的發貨單',
+    short_pick: '少揀，差額已退回可下單庫存，不會自動生成欠貨單',
+    short_pick_backorder: '少揀差額已生成欠貨單，並已標記該庫位待盤點：',
+    create_back_order_toggle: '少揀差額自動生成欠貨單（實物缺貨並觸發盤點）',
+    release_known: '知道了',
     dn: '發貨單',
     freshorder: '預發貨單',
     neworder: '新發貨單',
@@ -403,6 +413,8 @@ export default {
     view_stocklist: {
       goods_code: '商品編碼',
       goods_desc: '商品描述',
+      batch_no: '批次號',
+      expiry_date: '效期',
       goods_qty: '總數量',
       onhand_stock: '現有數量',
       can_order_stock: '可被下單數量',

@@ -359,6 +359,16 @@ export default {
     }
   },
   outbound: {
+    release_all: 'Liste de prélèvement créée pour tous les articles',
+    release_partial: 'Allocation partielle du stock, le reste a été transféré en reliquat',
+    release_none_to_backorder: 'Aucun stock disponible, aucune liste créée, commande transférée en reliquat',
+    release_none: 'Toujours aucun stock disponible, aucune liste de prélèvement créée',
+    release_line: 'besoin {need}, alloué {picked}, reliquat {back}',
+    release_empty: 'Aucune commande en attente de génération de prélèvement',
+    short_pick: 'Prélèvement partiel : la différence est remise en stock disponible sans créer de reliquat',
+    short_pick_backorder: 'Écart transféré en commande reliquat (emplacement marqué pour inventaire) :',
+    create_back_order_toggle: 'Créer automatiquement un reliquat pour la quantité manquante',
+    release_known: 'Compris',
     dn: "'Facture d'achat'",
     freshorder: 'Pré-facture',
     neworder: 'Nouvelle facture',
@@ -403,6 +413,8 @@ export default {
     view_stocklist: {
       goods_code: 'Code marchandise',
       goods_desc: 'Description du produit',
+      batch_no: 'N° de lot',
+      expiry_date: "Date d'expiration",
       goods_qty: 'Le montant total',
       onhand_stock: 'Quantité disponible',
       can_order_stock: 'Quantité pouvant être placée',

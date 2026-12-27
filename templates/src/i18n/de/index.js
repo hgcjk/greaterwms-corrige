@@ -359,6 +359,16 @@ export default {
     }
   },
   outbound: {
+    release_all: 'Kommissionierliste für alle Artikel erstellt',
+    release_partial: 'Nur ein Teil des Bestands zugewiesen, der Rest wurde als Rückstand erfasst',
+    release_none_to_backorder: 'Kein Bestand verfügbar, gesamter Auftrag als Rückstand erfasst',
+    release_none: 'Weiterhin kein Bestand verfügbar, keine Kommissionierliste erstellt',
+    release_line: 'Bedarf {need}, zugewiesen {picked}, Rückstand {back}',
+    release_empty: 'Kein Auftrag wartet auf Freigabe',
+    short_pick: 'Minderkommissionierung: Differenz wieder bestellbar, kein Rückstand erstellt',
+    short_pick_backorder: 'Fehlmenge als Rückstandsauftrag erstellt (Lagerplatz zur Inventur markiert):',
+    create_back_order_toggle: 'Automatisch Rückstandsauftrag für Fehlmenge erstellen',
+    release_known: 'OK',
     dn: 'Rechnung',
     freshorder: 'Vorabrechnung',
     neworder: 'Neue Rechnung',
@@ -403,6 +413,8 @@ export default {
     view_stocklist: {
       goods_code: 'Warencode',
       goods_desc: 'Produktbeschreibung',
+      batch_no: 'Chargennr.',
+      expiry_date: 'Verfallsdatum',
       goods_qty: 'Der Gesamtbetrag',
       onhand_stock: 'Menge zur Hand',
       can_order_stock: 'Platzierbare Menge',

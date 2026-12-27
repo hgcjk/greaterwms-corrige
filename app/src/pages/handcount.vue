@@ -366,7 +366,8 @@ export default defineComponent({
           })
           .catch((err) => {
             $q.notify({
-              message: err.detail,
+              type: "negative",
+              message: (err && err.detail) || "Request Failed",
             });
           });
       }
@@ -391,6 +392,12 @@ export default defineComponent({
           });
           state.affirmresultVisible = false;
           InitData();
+        })
+        .catch((err) => {
+          $q.notify({
+            type: "negative",
+            message: (err && err.detail) || "Request Failed",
+          });
         });
     }
 

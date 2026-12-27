@@ -359,6 +359,16 @@ export default {
     }
   },
   outbound: {
+    release_all: 'Lista de picking creada para todos los artículos',
+    release_partial: 'Solo se asignó parte del stock, el resto pasó a pedido pendiente',
+    release_none_to_backorder: 'Sin stock disponible, todo el pedido pasó a pedido pendiente',
+    release_none: 'Sigue sin haber stock disponible, no se creó lista de picking',
+    release_line: 'necesario {need}, asignado {picked}, pendiente {back}',
+    release_empty: 'No hay pedidos esperando liberación',
+    short_pick: 'Picking parcial: la diferencia vuelve a estar disponible sin crear pedido pendiente',
+    short_pick_backorder: 'Diferencia movida a pedido pendiente (ubicación marcada para conteo):',
+    create_back_order_toggle: 'Crear pedido pendiente automáticamente por la diferencia',
+    release_known: 'Entendido',
     dn: 'Factura',
     freshorder: 'Pre frectura',
     neworder: 'Nueva Factura',
@@ -403,6 +413,8 @@ export default {
     view_stocklist: {
       goods_code: 'Código de mercancía',
       goods_desc: 'Descripción del Producto',
+      batch_no: 'N.º de lote',
+      expiry_date: 'Fecha de caducidad',
       goods_qty: 'La cantidad total',
       onhand_stock: 'Cantidad en mano',
       can_order_stock: 'Cantidad que se puede colocar',

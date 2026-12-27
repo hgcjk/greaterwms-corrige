@@ -364,6 +364,8 @@ export default {
     release_line: 'need {need}, allocated {picked}, back order {back}',
     release_empty: 'No order is waiting for release',
     short_pick: 'Short pick: the difference is orderable again, no back order is created',
+    short_pick_backorder: 'Short pick difference moved to back order (bin flagged for cycle count):',
+    create_back_order_toggle: 'Auto-create back order for short-picked qty (shelf shortage)',
     release_known: 'OK',
     dn: 'DN',
     freshorder: 'Pre Order',
@@ -409,6 +411,8 @@ export default {
     view_stocklist: {
       goods_code: 'Goods Code',
       goods_desc: 'Goods Desc',
+      batch_no: 'Batch No.',
+      expiry_date: 'Expiry Date',
       goods_name: 'Goods Name',
       goods_qty: 'Total Qty',
       onhand_stock: 'On hand',

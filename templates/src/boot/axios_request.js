@@ -15,19 +15,35 @@ function getBaseUrl (name) {
 
 const baseurl = getBaseUrl('baseurl.txt')
 
+// openid 只是仓库编号，不能当登录凭证（issues/018）
+function getAuthToken () {
+  return LocalStorage.getItem('auth_token') || ''
+}
+
+// 令牌过期或失效：清掉登录状态，弹出登录框
+function handleInvalidToken () {
+  if (!LocalStorage.has('auth') && !LocalStorage.has('auth_token')) return
+  LocalStorage.remove('auth')
+  LocalStorage.remove('auth_token')
+  SessionStorage.remove('axios_check')
+  Bus.$emit('needLogin', true)
+}
+
 // 后端出错时 HTTP 状态码也是 200，真正的错误码在返回内容的 status_code 里。
 // 这里把它转成 Promise 失败，页面才会走 .catch，不会再弹"成功"（issues/007）
 function getBusinessError (data) {
   if (!data || typeof data !== 'object') return null
-  const hasDetail = data.detail && data.detail !== 'success'
+  const rawDetail = data.detail || data.Detail
+  const hasDetail = rawDetail && String(rawDetail).toLowerCase() !== 'success'
   if (!hasDetail && !(data.status_code >= 400)) return null
-  let message = data.detail
+  let message = rawDetail
   if (!hasDetail) {
     message = Object.keys(data)
       .filter(key => key !== 'status_code')
       .map(key => key + ': ' + [].concat(data[key]).join(' '))
       .join('; ')
   }
+  if (data.error_code === 'token_invalid') handleInvalidToken()
   return { ...data, detail: message, isBusinessError: true }
 }
 
@@ -79,7 +95,7 @@ axiosInstanceAuth.interceptors.request.use(
       config.headers.post['Content-Type'] = 'application/json, charset="utf-8"'
       config.headers.patch['Content-Type'] = 'application/json, charset="utf-8"'
       config.headers.put['Content-Type'] = 'application/json, charset="utf-8"'
-      config.headers.token = LocalStorage.getItem('openid')
+      config.headers.token = getAuthToken()
       config.headers.operator = LocalStorage.getItem('login_id')
       config.headers.language = lang
       if (config.method === 'post' || config.method === 'patch' || config.method === 'put' || config.method === 'delete') {
@@ -221,7 +237,7 @@ axiosInstanceAuthScan.interceptors.request.use(
       config.headers.post['Content-Type'] = 'application/json, charset="utf-8"'
       config.headers.patch['Content-Type'] = 'application/json, charset="utf-8"'
       config.headers.put['Content-Type'] = 'application/json, charset="utf-8"'
-      config.headers.token = LocalStorage.getItem('openid')
+      config.headers.token = getAuthToken()
       config.headers.operator = LocalStorage.getItem('login_id')
       config.headers.language = lang
       if (config.method === 'post' || config.method === 'patch' || config.method === 'put' || config.method === 'delete') {
@@ -241,6 +257,11 @@ axiosInstanceAuthScan.interceptors.request.use(
 
 axiosInstanceAuthScan.interceptors.response.use(
   function (response) {
+    const businessError = getBusinessError(response.data)
+    if (businessError) {
+      Loading.hide()
+      return Promise.reject(businessError)
+    }
     if (response.data.results) {
       var sslcheck = baseurl.split(':')
       if (response.data.next !== null) {
@@ -491,7 +512,7 @@ axiosFile.interceptors.request.use(
     const login = SessionStorage.getItem('axios_check')
     if (auth || login) {
       config.headers.get['Content-Type'] = 'application/vnd.ms-excel'
-      config.headers.token = LocalStorage.getItem('openid')
+      config.headers.token = getAuthToken()
       config.headers.operator = LocalStorage.getItem('login_id')
       config.headers.language = lang
       if (config.method === 'post' || config.method === 'patch' || config.method === 'put' || config.method === 'delete') {

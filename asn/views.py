@@ -22,7 +22,12 @@ from binset.models import ListModel as binset
 from scanner.models import ListModel as scanner
 from cyclecount.models import QTYRecorder as qtychangerecorder
 from cyclecount.services import sync_day_line
+from django.db import transaction
 from django.db.models import Q
+from utils.batch import parse_expiry_date
+from utils.draft_cleaner import clean_expired_drafts
+from utils.permission import get_request_operator
+
 from .serializers import FileListRenderSerializer, FileDetailRenderSerializer
 from django.http import StreamingHttpResponse
 from django.utils import timezone
@@ -30,6 +35,30 @@ from .files import FileListRenderCN, FileListRenderEN, FileDetailRenderCN, FileD
 from rest_framework.settings import api_settings
 from dateutil.relativedelta import relativedelta
 from staff.models import ListModel as staff
+
+
+def _scope_supplier_qs(request, qs):
+    operator = get_request_operator(request)
+    if operator is not None and operator.staff_type == 'Supplier':
+        return qs.filter(supplier=operator.staff_name)
+    return qs
+
+
+def _extract_batch_expiry(data, idx):
+    raw_batches = data.get('batch_no')
+    raw_expiries = data.get('expiry_date')
+    if isinstance(raw_batches, list):
+        batch_no = str(raw_batches[idx] if idx < len(raw_batches) and raw_batches[idx] is not None else '').strip()
+    elif raw_batches is not None:
+        batch_no = str(raw_batches).strip()
+    else:
+        batch_no = ''
+    if isinstance(raw_expiries, list):
+        expiry_val = raw_expiries[idx] if idx < len(raw_expiries) else None
+    else:
+        expiry_val = raw_expiries
+    return batch_no, parse_expiry_date(expiry_val)
+
 
 class AsnListViewSet(viewsets.ModelViewSet):
     """
@@ -59,17 +88,11 @@ class AsnListViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         id = self.get_project()
         if self.request.user:
-            empty_qs = AsnListModel.objects.filter(Q(openid=self.request.auth.openid, asn_status=1, is_delete=False) & Q(supplier=''))
-            cur_date = timezone.now()
-            date_check = relativedelta(days=1)
-            if len(empty_qs) > 0:
-                for i in range(len(empty_qs)):
-                    if empty_qs[i].create_time <= cur_date - date_check:
-                        empty_qs[i].delete()
             if id is None:
-                return AsnListModel.objects.filter(Q(openid=self.request.auth.openid, is_delete=False) & ~Q(supplier=''))
+                qs = AsnListModel.objects.filter(Q(openid=self.request.auth.openid, is_delete=False) & ~Q(supplier=''))
             else:
-                return AsnListModel.objects.filter(Q(openid=self.request.auth.openid, id=id, is_delete=False) & ~Q(supplier=''))
+                qs = AsnListModel.objects.filter(Q(openid=self.request.auth.openid, id=id, is_delete=False) & ~Q(supplier=''))
+            return _scope_supplier_qs(self.request, qs)
         else:
             return AsnListModel.objects.none()
 
@@ -88,8 +111,10 @@ class AsnListViewSet(viewsets.ModelViewSet):
     def notice_lang(self):
         return FBMsg(self.request.META.get('HTTP_LANGUAGE'))
 
+    @transaction.atomic
     def create(self, request, *args, **kwargs):
-        data = self.request.data
+        clean_expired_drafts(openid=self.request.auth.openid)
+        data = dict(self.request.data)
         data['openid'] = self.request.auth.openid
         custom_asn = self.request.GET.get('custom_asn', '')
         if custom_asn:
@@ -106,6 +131,7 @@ class AsnListViewSet(viewsets.ModelViewSet):
         headers = self.get_success_headers(serializer.data)
         return Response(serializer.data, status=200, headers=headers)
 
+    @transaction.atomic
     def destroy(self, request, pk):
         qs = self.get_object()
         if qs.openid != self.request.auth.openid:
@@ -159,9 +185,10 @@ class AsnDetailViewSet(viewsets.ModelViewSet):
         id = self.get_project()
         if self.request.user:
             if id is None:
-                return AsnDetailModel.objects.filter(openid=self.request.auth.openid, is_delete=False)
+                qs = AsnDetailModel.objects.filter(openid=self.request.auth.openid, is_delete=False)
             else:
-                return AsnDetailModel.objects.filter(openid=self.request.auth.openid, id=id, is_delete=False)
+                qs = AsnDetailModel.objects.filter(openid=self.request.auth.openid, id=id, is_delete=False)
+            return _scope_supplier_qs(self.request, qs)
         else:
             return AsnDetailModel.objects.none()
 
@@ -175,12 +202,16 @@ class AsnDetailViewSet(viewsets.ModelViewSet):
         else:
             return self.http_method_not_allowed(request=self.request)
 
+    @transaction.atomic
     def create(self, request, *args, **kwargs):
         data = self.request.data
         if AsnListModel.objects.filter(openid=self.request.auth.openid, asn_code=str(data['asn_code']), is_delete=False).exists():
             if supplier.objects.filter(openid=self.request.auth.openid, supplier_name=str(data['supplier']), is_delete=False).exists():
                 staff_name = staff.objects.filter(openid=self.request.auth.openid, id=self.request.META.get('HTTP_OPERATOR')).first().staff_name
                 for i in range(len(data['goods_code'])):
+                    if not goods.objects.filter(openid=self.request.auth.openid, goods_code=str(data['goods_code'][i]), is_delete=False).exists():
+                        raise APIException({"detail": str(data['goods_code'][i]) + " does not exists"})
+                    _extract_batch_expiry(data, i)
                     check_data = {
                         'openid': self.request.auth.openid,
                         'asn_code': str(data['asn_code']),
@@ -196,14 +227,15 @@ class AsnDetailViewSet(viewsets.ModelViewSet):
                 volume_list = []
                 cost_list = []
                 for j in range(len(data['goods_code'])):
+                    batch_no, expiry_date = _extract_batch_expiry(data, j)
                     goods_detail = goods.objects.filter(openid=self.request.auth.openid,
                                                         goods_code=str(data['goods_code'][j]),
                                                         is_delete=False).first()
                     goods_weight = round(goods_detail.goods_weight * int(data['goods_qty'][j]) / 1000, 4)
                     goods_volume = round(goods_detail.unit_volume * int(data['goods_qty'][j]), 4)
                     goods_cost = round(goods_detail.goods_cost * int(data['goods_qty'][j]), 2)
-                    if stocklist.objects.filter(openid=self.request.auth.openid, goods_code=str(data['goods_code'][j])).exists():
-                        goods_qty_change = stocklist.objects.filter(openid=self.request.auth.openid,
+                    if stocklist.objects.select_for_update().filter(openid=self.request.auth.openid, goods_code=str(data['goods_code'][j])).exists():
+                        goods_qty_change = stocklist.objects.select_for_update().filter(openid=self.request.auth.openid,
                                                  goods_code=str(data['goods_code'][j])).first()
                         goods_qty_change.goods_qty = goods_qty_change.goods_qty + int(data['goods_qty'][j])
                         goods_qty_change.asn_stock = goods_qty_change.asn_stock + int(data['goods_qty'][j])
@@ -223,6 +255,8 @@ class AsnDetailViewSet(viewsets.ModelViewSet):
                                                goods_weight=goods_weight,
                                                goods_volume=goods_volume,
                                                goods_cost=goods_cost,
+                                               batch_no=batch_no,
+                                               expiry_date=expiry_date,
                                                creater=str(staff_name))
                     post_data_list.append(post_data)
                     weight_list.append(goods_weight)
@@ -257,9 +291,21 @@ class AsnDetailViewSet(viewsets.ModelViewSet):
                         transportation_list.append(transportation_detail)
                     transportation_res['detail'] = transportation_list
                 AsnDetailModel.objects.bulk_create(post_data_list, batch_size=100)
-                check_data = AsnDetailModel.objects.filter(openid=self.request.auth.openid, asn_code=data['asn_code'], is_delete=False)
-                for k in range(len(check_data)):
-                    res_check_data = check_data.filter(goods_code=check_data[k].goods_code)
+                check_data = list(AsnDetailModel.objects.filter(openid=self.request.auth.openid, asn_code=data['asn_code'], is_delete=False))
+                seen_keys = set()
+                for row_item in check_data:
+                    key = (row_item.goods_code, row_item.batch_no, row_item.expiry_date)
+                    if key in seen_keys:
+                        continue
+                    seen_keys.add(key)
+                    res_check_data = AsnDetailModel.objects.filter(
+                        openid=self.request.auth.openid,
+                        asn_code=data['asn_code'],
+                        is_delete=False,
+                        goods_code=row_item.goods_code,
+                        batch_no=row_item.batch_no,
+                        expiry_date=row_item.expiry_date,
+                    )
                     if res_check_data.count() > 1:
                         combine_qty = []
                         conbine_weight = []
@@ -274,12 +320,14 @@ class AsnDetailViewSet(viewsets.ModelViewSet):
                         AsnDetailModel.objects.create(openid=self.request.auth.openid,
                                                       asn_code=str(data['asn_code']),
                                                       supplier=str(data['supplier']),
-                                                      goods_code=str(check_data[k].goods_code),
-                                                      goods_desc=str(check_data[k].goods_desc),
+                                                      goods_code=str(row_item.goods_code),
+                                                      goods_desc=str(row_item.goods_desc),
                                                       goods_qty=sumOfList(combine_qty, len(combine_qty)),
                                                       goods_weight=sumOfList(conbine_weight, len(conbine_weight)),
                                                       goods_volume=sumOfList(conbine_volume, len(conbine_volume)),
                                                       goods_cost=sumOfList(conbine_cost, len(conbine_cost)),
+                                                      batch_no=row_item.batch_no,
+                                                      expiry_date=row_item.expiry_date,
                                                       creater=str(staff_name))
                 AsnListModel.objects.filter(openid=self.request.auth.openid, asn_code=str(data['asn_code'])).update(
                     supplier=str(data['supplier']), total_weight=total_weight, total_volume=total_volume,
@@ -290,6 +338,7 @@ class AsnDetailViewSet(viewsets.ModelViewSet):
         else:
             raise APIException({"detail": "ASN Code does not exists"})
 
+    @transaction.atomic
     def update(self, request, *args, **kwargs):
         data = self.request.data
         if AsnListModel.objects.filter(openid=self.request.auth.openid, asn_code=str(data['asn_code']),
@@ -299,6 +348,9 @@ class AsnDetailViewSet(viewsets.ModelViewSet):
                 staff_name = staff.objects.filter(openid=self.request.auth.openid,
                                                   id=self.request.META.get('HTTP_OPERATOR')).first().staff_name
                 for i in range(len(data['goods_code'])):
+                    if not goods.objects.filter(openid=self.request.auth.openid, goods_code=str(data['goods_code'][i]), is_delete=False).exists():
+                        raise APIException({"detail": str(data['goods_code'][i]) + " does not exists"})
+                    _extract_batch_expiry(data, i)
                     check_data = {
                         'openid': self.request.auth.openid,
                         'asn_code': str(data['asn_code']),
@@ -312,7 +364,7 @@ class AsnDetailViewSet(viewsets.ModelViewSet):
                 asn_detail_list = AsnDetailModel.objects.filter(openid=self.request.auth.openid,
                                                                 asn_code=str(data['asn_code']), is_delete=False)
                 for v in range(len(asn_detail_list)):
-                    goods_qty_change = stocklist.objects.filter(openid=self.request.auth.openid,
+                    goods_qty_change = stocklist.objects.select_for_update().filter(openid=self.request.auth.openid,
                                                                 goods_code=str(asn_detail_list[v].goods_code)).first()
                     goods_qty_change.goods_qty = goods_qty_change.goods_qty - asn_detail_list[v].goods_qty
                     if goods_qty_change.goods_qty < 0:
@@ -327,14 +379,15 @@ class AsnDetailViewSet(viewsets.ModelViewSet):
                 weight_list = []
                 volume_list = []
                 for j in range(len(data['goods_code'])):
+                    batch_no, expiry_date = _extract_batch_expiry(data, j)
                     goods_detail = goods.objects.filter(openid=self.request.auth.openid,
                                                         goods_code=str(data['goods_code'][j]),
                                                         is_delete=False).first()
                     goods_weight = round(goods_detail.goods_weight * int(data['goods_qty'][j]) / 1000, 4)
                     goods_volume = round(goods_detail.unit_volume * int(data['goods_qty'][j]), 4)
                     goods_cost = round(goods_detail.goods_cost * int(data['goods_qty'][j]), 2)
-                    if stocklist.objects.filter(openid=self.request.auth.openid, goods_code=str(data['goods_code'][j])).exists():
-                        goods_qty_change = stocklist.objects.filter(openid=self.request.auth.openid,
+                    if stocklist.objects.select_for_update().filter(openid=self.request.auth.openid, goods_code=str(data['goods_code'][j])).exists():
+                        goods_qty_change = stocklist.objects.select_for_update().filter(openid=self.request.auth.openid,
                                                  goods_code=str(data['goods_code'][j])).first()
                         goods_qty_change.goods_qty = goods_qty_change.goods_qty + int(data['goods_qty'][j])
                         goods_qty_change.asn_stock = goods_qty_change.asn_stock + int(data['goods_qty'][j])
@@ -353,6 +406,9 @@ class AsnDetailViewSet(viewsets.ModelViewSet):
                                                goods_qty=int(data['goods_qty'][j]),
                                                goods_weight=goods_weight,
                                                goods_volume=goods_volume,
+                                               goods_cost=goods_cost,
+                                               batch_no=batch_no,
+                                               expiry_date=expiry_date,
                                                creater=str(staff_name))
                     post_data_list.append(post_data)
                     weight_list.append(goods_weight)
@@ -387,9 +443,21 @@ class AsnDetailViewSet(viewsets.ModelViewSet):
                         transportation_list.append(transportation_detail)
                     transportation_res['detail'] = transportation_list
                 AsnDetailModel.objects.bulk_create(post_data_list, batch_size=100)
-                check_data = AsnDetailModel.objects.filter(openid=self.request.auth.openid, asn_code=data['asn_code'], is_delete=False)
-                for k in range(len(check_data)):
-                    res_check_data = check_data.filter(goods_code=check_data[k].goods_code)
+                check_data = list(AsnDetailModel.objects.filter(openid=self.request.auth.openid, asn_code=data['asn_code'], is_delete=False))
+                seen_keys = set()
+                for row_item in check_data:
+                    key = (row_item.goods_code, row_item.batch_no, row_item.expiry_date)
+                    if key in seen_keys:
+                        continue
+                    seen_keys.add(key)
+                    res_check_data = AsnDetailModel.objects.filter(
+                        openid=self.request.auth.openid,
+                        asn_code=data['asn_code'],
+                        is_delete=False,
+                        goods_code=row_item.goods_code,
+                        batch_no=row_item.batch_no,
+                        expiry_date=row_item.expiry_date,
+                    )
                     if res_check_data.count() > 1:
                         combine_qty = []
                         conbine_weight = []
@@ -404,12 +472,14 @@ class AsnDetailViewSet(viewsets.ModelViewSet):
                         AsnDetailModel.objects.create(openid=self.request.auth.openid,
                                                       asn_code=str(data['asn_code']),
                                                       supplier=str(data['supplier']),
-                                                      goods_code=str(check_data[k].goods_code),
-                                                      goods_desc=str(check_data[k].goods_desc),
+                                                      goods_code=str(row_item.goods_code),
+                                                      goods_desc=str(row_item.goods_desc),
                                                       goods_qty=sumOfList(combine_qty, len(combine_qty)),
                                                       goods_weight=sumOfList(conbine_weight, len(conbine_weight)),
                                                       goods_volume=sumOfList(conbine_volume, len(conbine_volume)),
                                                       goods_cost=sumOfList(conbine_cost, len(conbine_cost)),
+                                                      batch_no=row_item.batch_no,
+                                                      expiry_date=row_item.expiry_date,
                                                       creater=str(staff_name))
                 AsnListModel.objects.filter(openid=self.request.auth.openid, asn_code=str(data['asn_code'])).update(
                     supplier=str(data['supplier']), total_weight=total_weight, total_volume=total_volume,
@@ -441,9 +511,10 @@ class AsnViewPrintViewSet(viewsets.ModelViewSet):
         id = self.get_project()
         if self.request.user:
             if id is None:
-                return AsnListModel.objects.filter(openid=self.request.auth.openid, is_delete=False)
+                qs = AsnListModel.objects.filter(openid=self.request.auth.openid, is_delete=False)
             else:
-                return AsnListModel.objects.filter(openid=self.request.auth.openid, id=id, is_delete=False)
+                qs = AsnListModel.objects.filter(openid=self.request.auth.openid, id=id, is_delete=False)
+            return _scope_supplier_qs(self.request, qs)
         else:
             return AsnListModel.objects.none()
 
@@ -514,6 +585,7 @@ class AsnPreLoadViewSet(viewsets.ModelViewSet):
         else:
             return self.http_method_not_allowed(request=self.request)
 
+    @transaction.atomic
     def create(self, request, pk):
         qs = self.get_object()
         if qs.openid != self.request.auth.openid:
@@ -576,6 +648,7 @@ class AsnPreSortViewSet(viewsets.ModelViewSet):
         else:
             return self.http_method_not_allowed(request=self.request)
 
+    @transaction.atomic
     def create(self, request, pk):
         qs = self.get_object()
         if qs.openid != self.request.auth.openid:
@@ -637,6 +710,7 @@ class AsnSortedViewSet(viewsets.ModelViewSet):
         else:
             return self.http_method_not_allowed(request=self.request)
 
+    @transaction.atomic
     def create(self, request, pk):
         qs = self.get_object()
         if qs.asn_status != 3:
@@ -644,14 +718,25 @@ class AsnSortedViewSet(viewsets.ModelViewSet):
         else:
             data = self.request.data
             for j in range(len(data['goodsData'])):
-                goods_qty_change = stocklist.objects.filter(openid=self.request.auth.openid,
+                goods_qty_change = stocklist.objects.select_for_update().filter(openid=self.request.auth.openid,
                                                             goods_code=str(
                                                                 data['goodsData'][j].get('goods_code'))).first()
-                asn_detail = AsnDetailModel.objects.filter(openid=self.request.auth.openid,
-                                                           asn_code=str(data['asn_code']),
-                                                           asn_status=3, supplier=str(data['supplier']),
-                                                           goods_code=str(
-                                                               data['goodsData'][j].get('goods_code'))).first()
+                detail_qs = AsnDetailModel.objects.select_for_update().filter(
+                    openid=self.request.auth.openid,
+                    asn_code=str(data['asn_code']),
+                    asn_status=3,
+                    supplier=str(data['supplier']),
+                    goods_code=str(data['goodsData'][j].get('goods_code')),
+                )
+                if data['goodsData'][j].get('id'):
+                    detail_qs = detail_qs.filter(id=data['goodsData'][j].get('id'))
+                asn_detail = detail_qs.first()
+                if asn_detail is None:
+                    raise APIException({"detail": "ASN Detail Does Not Exist"})
+                if 'batch_no' in data['goodsData'][j] and data['goodsData'][j].get('batch_no') is not None:
+                    asn_detail.batch_no = str(data['goodsData'][j].get('batch_no')).strip()
+                if 'expiry_date' in data['goodsData'][j] and data['goodsData'][j].get('expiry_date') not in (None, ''):
+                    asn_detail.expiry_date = parse_expiry_date(data['goodsData'][j].get('expiry_date'))
                 goods_detail = goods.objects.filter(openid=self.request.auth.openid,
                                                     goods_code=str(data['goodsData'][j].get('goods_code')),
                                                     is_delete=False).first()
@@ -704,20 +789,31 @@ class AsnSortedViewSet(viewsets.ModelViewSet):
             qs.save()
             return Response({"detail": "success"}, status=200)
 
+    @transaction.atomic
     def update(self, request, *args, **kwargs):
         data = self.request.data
-        qs = self.get_queryset().filter(asn_code=data['asn_code']).first()
+        qs = self.get_queryset().select_for_update().filter(asn_code=data['asn_code']).first()
         if qs.asn_status != 3:
             raise APIException({"detail": "This ASN Status Is Not 3"})
         else:
             for j in range(len(data['goodsData'])):
-                goods_qty_change = stocklist.objects.filter(openid=self.request.auth.openid,
+                goods_qty_change = stocklist.objects.select_for_update().filter(openid=self.request.auth.openid,
                                                             goods_code=str(
                                                                 data['goodsData'][j].get('goods_code'))).first()
-                asn_detail = AsnDetailModel.objects.filter(openid=self.request.auth.openid,
-                                                           asn_code=str(data['asn_code']),
-                                                           goods_code=str(
-                                                               data['goodsData'][j].get('goods_code'))).first()
+                detail_qs = AsnDetailModel.objects.select_for_update().filter(
+                    openid=self.request.auth.openid,
+                    asn_code=str(data['asn_code']),
+                    goods_code=str(data['goodsData'][j].get('goods_code')),
+                )
+                if data['goodsData'][j].get('id'):
+                    detail_qs = detail_qs.filter(id=data['goodsData'][j].get('id'))
+                asn_detail = detail_qs.first()
+                if asn_detail is None:
+                    raise APIException({"detail": "ASN Detail Does Not Exist"})
+                if 'batch_no' in data['goodsData'][j] and data['goodsData'][j].get('batch_no') is not None:
+                    asn_detail.batch_no = str(data['goodsData'][j].get('batch_no')).strip()
+                if 'expiry_date' in data['goodsData'][j] and data['goodsData'][j].get('expiry_date') not in (None, ''):
+                    asn_detail.expiry_date = parse_expiry_date(data['goodsData'][j].get('expiry_date'))
                 goods_detail = goods.objects.filter(openid=self.request.auth.openid,
                                                     goods_code=str(data['goodsData'][j].get('goods_code')),
                                                     is_delete=False).first()
@@ -791,9 +887,10 @@ class MoveToBinViewSet(viewsets.ModelViewSet):
         id = self.get_project()
         if self.request.user:
             if id is None:
-                return AsnDetailModel.objects.filter(openid=self.request.auth.openid, is_delete=False)
+                qs = AsnDetailModel.objects.filter(openid=self.request.auth.openid, is_delete=False)
             else:
-                return AsnDetailModel.objects.filter(openid=self.request.auth.openid, id=id, is_delete=False)
+                qs = AsnDetailModel.objects.filter(openid=self.request.auth.openid, id=id, is_delete=False)
+            return _scope_supplier_qs(self.request, qs)
         else:
             return AsnDetailModel.objects.none()
 
@@ -805,8 +902,11 @@ class MoveToBinViewSet(viewsets.ModelViewSet):
         else:
             return self.http_method_not_allowed(request=self.request)
 
+    @transaction.atomic
     def create(self, request, pk):
-        qs = self.get_object()
+        qs = AsnDetailModel.objects.select_for_update().filter(id=pk, openid=self.request.auth.openid, is_delete=False).first()
+        if qs is None:
+            qs = self.get_object()
         if qs.openid != self.request.auth.openid:
             raise APIException({"detail": "Cannot delete data which not yours"})
         else:
@@ -817,13 +917,21 @@ class MoveToBinViewSet(viewsets.ModelViewSet):
                 if 'bin_name' not in data:
                     raise APIException({"detail": "Please Enter the Bin Name"})
                 else:
-                    bin_detail = binset.objects.filter(openid=self.request.auth.openid,
+                    bin_detail = binset.objects.select_for_update().filter(openid=self.request.auth.openid,
                                                        bin_name=str(data['bin_name']),
                                                        is_delete=False).first()
-                    asn_detail = AsnListModel.objects.filter(openid=self.request.auth.openid,
+                    if bin_detail is None:
+                        raise APIException({"detail": "Bin Does Not Exist"})
+                    asn_detail = AsnListModel.objects.select_for_update().filter(openid=self.request.auth.openid,
                                                              asn_code=str(data['asn_code'])).first()
-                    goods_qty_change = stocklist.objects.filter(openid=self.request.auth.openid,
+                    goods_qty_change = stocklist.objects.select_for_update().filter(openid=self.request.auth.openid,
                                                                 goods_code=str(data['goods_code'])).first()
+                    put_batch_no = str(data.get('batch_no')).strip() if data.get('batch_no') not in (None, '') else qs.batch_no
+                    put_expiry_date = parse_expiry_date(data.get('expiry_date')) if data.get('expiry_date') not in (None, '') else qs.expiry_date
+                    if put_batch_no != qs.batch_no:
+                        qs.batch_no = put_batch_no
+                    if put_expiry_date != qs.expiry_date:
+                        qs.expiry_date = put_expiry_date
                     if int(data['qty']) <= 0:
                         raise APIException({"detail": "Move QTY Must > 0"})
                     else:
@@ -853,6 +961,8 @@ class MoveToBinViewSet(viewsets.ModelViewSet):
                                                     goods_qty=int(data['qty']),
                                                     bin_size=bin_detail.bin_size,
                                                     bin_property=bin_detail.bin_property,
+                                                    batch_no=put_batch_no,
+                                                    expiry_date=put_expiry_date,
                                                     t_code=store_code,
                                                     create_time=qs.create_time
                                                     )
@@ -902,6 +1012,8 @@ class MoveToBinViewSet(viewsets.ModelViewSet):
                                                     goods_qty=int(data['qty']),
                                                     bin_size=bin_detail.bin_size,
                                                     bin_property=bin_detail.bin_property,
+                                                    batch_no=put_batch_no,
+                                                    expiry_date=put_expiry_date,
                                                     t_code=store_code,
                                                     create_time=qs.create_time)
                             qtychangerecorder.objects.create(openid=self.request.auth.openid,
@@ -922,31 +1034,45 @@ class MoveToBinViewSet(viewsets.ModelViewSet):
                             raise APIException({"detail": "Move Qty must < Actual Arrive Qty"})
                         return Response({"detail": "success"}, status=200)
 
+    @transaction.atomic
     def update(self, request, *args, **kwargs):
         data = self.request.data
-        qs_list = self.get_queryset().filter(asn_code=data['asn_code'])
-        if qs_list[0].openid != self.request.auth.openid:
+        qs_list = self.get_queryset().select_for_update().filter(asn_code=data['asn_code'])
+        if not qs_list.exists() or qs_list[0].openid != self.request.auth.openid:
             raise APIException({"detail": "Cannot delete data which not yours"})
         else:
             if 'bin_name' not in data:
                 raise APIException({"detail": "Please Enter the Bin Name"})
             else:
-                bin_detail = binset.objects.filter(openid=self.request.auth.openid,
+                bin_detail = binset.objects.select_for_update().filter(openid=self.request.auth.openid,
                                                    bin_name=str(data['bin_name']),
                                                    is_delete=False).first()
-                asn_detail = AsnListModel.objects.filter(openid=self.request.auth.openid,
+                if bin_detail is None:
+                    raise APIException({"detail": "Bin Does Not Exist"})
+                asn_detail = AsnListModel.objects.select_for_update().filter(openid=self.request.auth.openid,
                                                          asn_code=str(data['asn_code'])
                                                          ).first()
                 staff_name = staff.objects.filter(openid=self.request.auth.openid,
                                                   id=self.request.META.get('HTTP_OPERATOR')).first().staff_name
                 for i in range(len(data['res_data'])):
-                    goods_qty_change = stocklist.objects.filter(openid=self.request.auth.openid,
+                    goods_qty_change = stocklist.objects.select_for_update().filter(openid=self.request.auth.openid,
                                                                 goods_code=str(data['res_data'][i]['goods_code'])).first()
                     if int(data['res_data'][i]['qty']) <= 0:
                         continue
                     else:
-                        qs = qs_list.filter(goods_code=str(data['res_data'][i]['goods_code'])).first()
+                        row_qs = qs_list.filter(goods_code=str(data['res_data'][i]['goods_code']))
+                        if data['res_data'][i].get('id'):
+                            row_qs = row_qs.filter(id=data['res_data'][i]['id'])
+                        qs = row_qs.first()
+                        if qs is None:
+                            raise APIException({"detail": "ASN Detail Does Not Exist"})
+                        item_batch = data['res_data'][i].get('batch_no')
+                        item_expiry = data['res_data'][i].get('expiry_date')
+                        put_batch_no = str(item_batch).strip() if item_batch not in (None, '') else qs.batch_no
+                        put_expiry_date = parse_expiry_date(item_expiry) if item_expiry not in (None, '') else qs.expiry_date
                         move_qty = qs.goods_actual_qty - qs.sorted_qty - int(data['res_data'][i]['qty'])
+                        if move_qty < 0:
+                            raise APIException({"detail": "Move Qty must < Actual Arrive Qty"})
                         if move_qty > 0:
                             qs.sorted_qty = qs.sorted_qty + int(data['res_data'][i]['qty'])
                             goods_qty_change.sorted_stock = goods_qty_change.sorted_stock - int(data['res_data'][i]['qty'])
@@ -970,6 +1096,8 @@ class MoveToBinViewSet(viewsets.ModelViewSet):
                                                     goods_qty=int(data['res_data'][i]['qty']),
                                                     bin_size=bin_detail.bin_size,
                                                     bin_property=bin_detail.bin_property,
+                                                    batch_no=put_batch_no,
+                                                    expiry_date=put_expiry_date,
                                                     t_code=store_code,
                                                     create_time=qs.create_time
                                                     )
@@ -1019,6 +1147,8 @@ class MoveToBinViewSet(viewsets.ModelViewSet):
                                                     goods_qty=int(data['res_data'][i]['qty']),
                                                     bin_size=bin_detail.bin_size,
                                                     bin_property=bin_detail.bin_property,
+                                                    batch_no=put_batch_no,
+                                                    expiry_date=put_expiry_date,
                                                     t_code=store_code,
                                                     create_time=qs.create_time)
                             qtychangerecorder.objects.create(openid=self.request.auth.openid,
@@ -1053,20 +1183,13 @@ class FileListDownloadView(viewsets.ModelViewSet):
     def get_queryset(self):
         id = self.get_project()
         if self.request.user:
-            empty_qs = AsnListModel.objects.filter(
-                Q(openid=self.request.auth.openid, asn_status=1, is_delete=False) & Q(supplier=''))
-            cur_date = timezone.now()
-            date_check = relativedelta(days=1)
-            if len(empty_qs) > 0:
-                for i in range(len(empty_qs)):
-                    if empty_qs[i].create_time <= cur_date - date_check:
-                        empty_qs[i].delete()
             if id is None:
-                return AsnListModel.objects.filter(
+                qs = AsnListModel.objects.filter(
                     Q(openid=self.request.auth.openid, is_delete=False) & ~Q(supplier=''))
             else:
-                return AsnListModel.objects.filter(
+                qs = AsnListModel.objects.filter(
                     Q(openid=self.request.auth.openid, id=id, is_delete=False) & ~Q(supplier=''))
+            return _scope_supplier_qs(self.request, qs)
         else:
             return AsnListModel.objects.none()
 
@@ -1119,9 +1242,10 @@ class FileDetailDownloadView(viewsets.ModelViewSet):
         id = self.get_project()
         if self.request.user:
             if id is None:
-                return AsnDetailModel.objects.filter(openid=self.request.auth.openid, is_delete=False)
+                qs = AsnDetailModel.objects.filter(openid=self.request.auth.openid, is_delete=False)
             else:
-                return AsnDetailModel.objects.filter(openid=self.request.auth.openid, id=id, is_delete=False)
+                qs = AsnDetailModel.objects.filter(openid=self.request.auth.openid, id=id, is_delete=False)
+            return _scope_supplier_qs(self.request, qs)
         else:
             return AsnDetailModel.objects.none()
 

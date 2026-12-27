@@ -359,6 +359,16 @@ export default {
     }
   },
   outbound: {
+    release_all: 'Lista di prelievo creata per tutti gli articoli',
+    release_partial: 'Allocata solo una parte dello stock, il resto è stato spostato in arretrato',
+    release_none_to_backorder: "Nessuno stock disponibile, l'intero ordine è stato spostato in arretrato",
+    release_none: 'Ancora nessuno stock disponibile, nessuna lista di prelievo creata',
+    release_line: 'richiesto {need}, allocato {picked}, arretrato {back}',
+    release_empty: 'Nessun ordine in attesa di rilascio',
+    short_pick: 'Prelievo parziale: la differenza torna ordinabile senza creare ordine arretrato',
+    short_pick_backorder: 'Differenza trasferita in ordine arretrato (ubicazione segnata per inventario):',
+    create_back_order_toggle: 'Crea automaticamente ordine arretrato per la quantità mancante',
+    release_known: 'OK',
     dn: 'Fattura',
     freshorder: 'Pre-fattura',
     neworder: 'Nuova fattura',
@@ -403,6 +413,8 @@ export default {
     view_stocklist: {
       goods_code: 'Codice merce',
       goods_desc: 'Descrizione del prodotto',
+      batch_no: 'N. lotto',
+      expiry_date: 'Data di scadenza',
       goods_qty: "'L'ammontare totale'",
       onhand_stock: 'Quantità a portata di mano',
       can_order_stock: 'Quantità che può essere collocata',

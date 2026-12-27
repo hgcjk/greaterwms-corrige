@@ -729,7 +729,7 @@
   </q-layout>
 </template>
 <script>
-import { get, getauth, post, baseurl } from 'boot/axios_request'
+import { get, getauth, post, postauth, baseurl } from 'boot/axios_request'
 import { LocalStorage, SessionStorage, openURL } from 'quasar'
 import Bus from 'boot/bus.js'
 
@@ -827,22 +827,27 @@ export default {
               color: 'negative'
             })
           } else {
-            LocalStorage.set('openid', _this.openid)
             SessionStorage.set('axios_check', 'false')
-            getauth(
-              'staff/?staff_name=' +
-                _this.login_name +
-                '&check_code=' +
-                _this.check_code
-            )
+            post('login/staff/', {
+              openid: _this.openid,
+              staff_name: _this.login_name,
+              check_code: _this.check_code
+            })
               .then((res) => {
-                if (res.count === 1) {
+                if (res.code === '200' && res.data) {
                   _this.authin = '1'
                   _this.login = false
-                  _this.login_id = res.results[0].id
+                  _this.login_id = res.data.user_id
+                  LocalStorage.set('openid', res.data.openid || _this.openid)
+                  if (res.data.token) {
+                    LocalStorage.set('auth_token', res.data.token)
+                  }
+                  if (res.data.staff_type) {
+                    LocalStorage.set('staff_type', res.data.staff_type)
+                  }
                   LocalStorage.set('auth', '1')
-                  LocalStorage.set('login_name', _this.login_name)
-                  LocalStorage.set('login_id', res.results[0].id)
+                  LocalStorage.set('login_name', res.data.staff_name || _this.login_name)
+                  LocalStorage.set('login_id', res.data.user_id)
                   LocalStorage.set('login_mode', 'user')
                   _this.$q.notify({
                     message: 'Success Login',
@@ -855,11 +860,17 @@ export default {
                   window.setTimeout(() => {
                     location.reload()
                   }, 1)
+                } else {
+                  _this.$q.notify({
+                    message: res.detail || res.msg || 'Login Failed',
+                    icon: 'close',
+                    color: 'negative'
+                  })
                 }
               })
               .catch((err) => {
                 _this.$q.notify({
-                  message: err.detail,
+                  message: err.detail || 'Login Failed',
                   icon: 'close',
                   color: 'negative'
                 })
@@ -896,6 +907,12 @@ export default {
                 _this.login_id = res.data.user_id
                 LocalStorage.set('auth', '1')
                 LocalStorage.set('openid', res.data.openid)
+                if (res.data.token) {
+                  LocalStorage.set('auth_token', res.data.token)
+                }
+                if (res.data.staff_type) {
+                  LocalStorage.set('staff_type', res.data.staff_type)
+                }
                 LocalStorage.set('login_name', _this.login_name)
                 LocalStorage.set('login_id', _this.login_id)
                 LocalStorage.set('login_mode', 'admin')
@@ -930,24 +947,31 @@ export default {
     },
     Logout () {
       var _this = this
-      _this.authin = '0'
-      _this.login_name = ''
-      LocalStorage.remove('auth')
-      SessionStorage.remove('axios_check')
-      LocalStorage.set('login_name', '')
-      LocalStorage.set('login_id', '')
-      _this.$q.notify({
-        message: 'Success Logout',
-        icon: 'check',
-        color: 'negative'
-      })
-      // _this.staffType();
-      localStorage.removeItem('menulink')
-      _this.link = ''
-      _this.$router.push({ name: 'web_index' })
-      window.setTimeout(() => {
-        location.reload()
-      }, 1)
+      var finishLogout = function () {
+        _this.authin = '0'
+        _this.login_name = ''
+        LocalStorage.remove('auth')
+        LocalStorage.remove('auth_token')
+        SessionStorage.remove('axios_check')
+        LocalStorage.set('login_name', '')
+        LocalStorage.set('login_id', '')
+        _this.$q.notify({
+          message: 'Success Logout',
+          icon: 'check',
+          color: 'negative'
+        })
+        localStorage.removeItem('menulink')
+        _this.link = ''
+        _this.$router.push({ name: 'web_index' })
+        window.setTimeout(() => {
+          location.reload()
+        }, 1)
+      }
+      if (LocalStorage.getItem('auth_token')) {
+        postauth('login/logout/', {}).then(finishLogout).catch(finishLogout)
+      } else {
+        finishLogout()
+      }
     },
     Register () {
       var _this = this
@@ -961,6 +985,9 @@ export default {
             _this.login_id = res.data.user_id
             _this.authin = '1'
             LocalStorage.set('openid', res.data.openid)
+            if (res.data.token) {
+              LocalStorage.set('auth_token', res.data.token)
+            }
             LocalStorage.set('login_name', _this.registerform.name)
             LocalStorage.set('login_id', _this.login_id)
             LocalStorage.set('auth', '1')
@@ -1034,6 +1061,7 @@ export default {
       // 切换仓库必须用该仓库的管理员账号重新登录，由登录接口返回 openid
       _this.openid = ''
       LocalStorage.set('openid', '')
+      LocalStorage.remove('auth_token')
       LocalStorage.set('staff_type', 'Admin')
       _this.login_name = ''
       LocalStorage.set('login_name', '')
@@ -1087,6 +1115,7 @@ export default {
     _this.warehouseOptionsGet()
     _this.link = localStorage.getItem('menulink')
     Bus.$on('needLogin', (val) => {
+      _this.authin = '0'
       _this.isLoggedIn()
     })
   },

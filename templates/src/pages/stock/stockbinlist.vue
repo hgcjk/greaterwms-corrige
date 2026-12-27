@@ -38,6 +38,8 @@
             <q-td key="goods_qty" :props="props">{{ props.row.goods_qty }}</q-td>
             <q-td key="pick_qty" :props="props">{{ props.row.pick_qty }}</q-td>
             <q-td key="picked_qty" :props="props">{{ props.row.picked_qty }}</q-td>
+            <q-td key="batch_no" :props="props">{{ props.row.batch_no || '-' }}</q-td>
+            <q-td key="expiry_date" :props="props">{{ props.row.expiry_date || '-' }}</q-td>
             <q-td key="bin_size" :props="props">{{ props.row.bin_size }}</q-td>
             <q-td key="bin_property" :props="props">{{ props.row.bin_property }}</q-td>
             <q-td key="create_time" :props="props">{{ props.row.create_time }}</q-td>
@@ -167,6 +169,8 @@ export default {
         { name: 'goods_qty', label: this.$t('stock.view_stocklist.onhand_stock'), field: 'goods_qty', align: 'center' },
         { name: 'pick_qty', label: this.$t('stock.view_stocklist.pick_stock'), field: 'pick_qty', align: 'center' },
         { name: 'picked_qty', label: this.$t('stock.view_stocklist.picked_stock'), field: 'picked_qty', align: 'center' },
+        { name: 'batch_no', label: this.$t('stock.view_stocklist.batch_no'), field: 'batch_no', align: 'center' },
+        { name: 'expiry_date', label: this.$t('stock.view_stocklist.expiry_date'), field: 'expiry_date', align: 'center' },
         { name: 'bin_size', label: this.$t('warehouse.view_binset.bin_size'), field: 'bin_size', align: 'center' },
         { name: 'bin_property', label: this.$t('warehouse.view_binset.bin_property'), field: 'bin_property', align: 'center' },
         { name: 'create_time', label: this.$t('createtime'), field: 'create_time', align: 'center' },

@@ -359,6 +359,16 @@ export default {
     }
   },
   outbound: {
+    release_all: 'すべての商品のピッキングリストを作成しました',
+    release_partial: '一部のみ引当済み、不足分はバックオーダーへ移動しました',
+    release_none_to_backorder: '引当可能な在庫がないため、注文全体をバックオーダーへ移動しました',
+    release_none: '引当可能な在庫がまだありません。ピッキングリストは未作成です',
+    release_line: '必要 {need}、引当 {picked}、不足 {back}',
+    release_empty: '引当待ちの出荷伝票はありません',
+    short_pick: '欠品ピック：差数は注文可能在庫へ戻され、バックオーダーは作成されません',
+    short_pick_backorder: '欠品差数をバックオーダーとして作成しました（ロケーションを棚卸対象に登録）：',
+    create_back_order_toggle: '欠品差数のバックオーダーを自動作成する（実在庫不足）',
+    release_known: '確認',
     dn: '注文',
     freshorder: '請求前の注文',
     neworder: '新注文',
@@ -403,6 +413,8 @@ export default {
     view_stocklist: {
       goods_code: '製品编码',
       goods_desc: '製品画像述',
+      batch_no: 'ロット番号',
+      expiry_date: '有効期限',
       goods_qty: '总在庫',
       onhand_stock: '手持ち在庫 ',
       can_order_stock: '注文可能',

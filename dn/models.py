@@ -63,6 +63,8 @@ class PickingListModel(models.Model):
     picking_status = models.SmallIntegerField(default=0, verbose_name="Picking Status")
     pick_qty = models.BigIntegerField(default=0, verbose_name="Goods Pre Pick QTY")
     picked_qty = models.BigIntegerField(default=0, verbose_name="Picked QTY")
+    batch_no = models.CharField(max_length=128, default='', blank=True, verbose_name="Batch No")
+    expiry_date = models.DateField(null=True, blank=True, default=None, verbose_name="Expiry Date")
     creater = models.CharField(max_length=255, verbose_name="Who Created")
     t_code = models.CharField(max_length=255, verbose_name="Transaction Code")
     openid = models.CharField(max_length=255, verbose_name="Openid")

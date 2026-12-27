@@ -10,7 +10,25 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 
 # SECURITY WARNING: keep the secret key used in production secret!
 from django.core.management.utils import get_random_secret_key
-SECRET_KEY = get_random_secret_key()
+def _load_secret_key():
+    env_key = os.environ.get('DJANGO_SECRET_KEY')
+    if env_key:
+        return env_key
+    key_dir = os.path.join(BASE_DIR, 'logs')
+    os.makedirs(key_dir, exist_ok=True)
+    key_path = os.path.join(key_dir, '.secret_key')
+    if os.path.exists(key_path):
+        with open(key_path, 'r', encoding='utf-8') as fh:
+            saved = fh.read().strip()
+            if saved:
+                return saved
+    generated = get_random_secret_key()
+    with open(key_path, 'w', encoding='utf-8') as fh:
+        fh.write(generated)
+    return generated
+
+
+SECRET_KEY = _load_secret_key()
 
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = True
@@ -353,4 +371,6 @@ PUT_THROTTLE = 500
 PATCH_THROTTLE = 500
 DELETE_THROTTLE = 500
 
+# 这是自定义条码（scanner）的有效期，不是登录有效期；条码会打印贴在货上，不能只有 24 小时
 JWT_TIME = 60 * 60 * 24 * 365 * 20
+SESSION_TOKEN_TTL_SECONDS = 60 * 60 * 24

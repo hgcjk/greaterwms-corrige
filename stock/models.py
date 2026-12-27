@@ -46,6 +46,8 @@ class StockBinModel(models.Model):
     picked_qty = models.BigIntegerField(default=0, verbose_name="BinPicked Qty")
     bin_size = models.CharField(max_length=255, verbose_name="Bin size")
     bin_property = models.CharField(max_length=255, verbose_name="Bin Property")
+    batch_no = models.CharField(max_length=128, default='', blank=True, verbose_name="Batch No")
+    expiry_date = models.DateField(null=True, blank=True, default=None, verbose_name="Expiry Date")
     t_code = models.CharField(max_length=255, verbose_name="Transaction Code")
     openid = models.CharField(max_length=255, verbose_name="Openid")
     create_time = models.DateTimeField(auto_now_add=False, verbose_name="Create Time")

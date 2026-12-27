@@ -361,6 +361,8 @@ export default {
     release_line: '需要 {need}，分配 {picked}，欠 {back}',
     release_empty: '没有待生成拣货单的发货单',
     short_pick: '少拣，差额已退回可下单库存，不会自动生成欠货单',
+    short_pick_backorder: '少拣差额已生成欠货单，并已标记该库位待盘点：',
+    create_back_order_toggle: '少拣差额自动生成欠货单（实物缺货并触发盘点）',
     release_known: '知道了',
     dn: '发货单',
     freshorder: '预发货单',
@@ -406,6 +408,8 @@ export default {
     view_stocklist: {
       goods_code: '商品编码',
       goods_desc: '商品描述',
+      batch_no: '批次号',
+      expiry_date: '效期',
       goods_qty: '总数量',
       onhand_stock: '现有数量',
       can_order_stock: '可被下单数量',

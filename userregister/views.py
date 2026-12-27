@@ -1,5 +1,6 @@
 from django.http import JsonResponse
-from userprofile.models import Users
+from django.db import transaction
+from userprofile.models import SessionToken, Users
 from utils.fbmsg import FBMsg
 from utils.md5 import Md5
 from django.views.decorators.csrf import csrf_exempt
@@ -51,6 +52,7 @@ randombinproperty = ["Normal", "Holding", "Damage", "Inspection"]
 randombinsize = ["Big", "Floor", "Tiny", "Small"]
 
 @method_decorator(csrf_exempt, name='dispatch')
+@transaction.atomic
 def register(request, *args, **kwargs):
     post_data = json.loads(request.body.decode())
     data = {
@@ -117,11 +119,14 @@ def register(request, *args, **kwargs):
                                 os.makedirs(os.path.join(settings.BASE_DIR, 'media/' + transaction_code + "/win32"))
                                 os.makedirs(os.path.join(settings.BASE_DIR, 'media/' + transaction_code + "/linux"))
                                 os.makedirs(os.path.join(settings.BASE_DIR, 'media/' + transaction_code + "/darwin"))
+                            session = SessionToken.issue(openid=transaction_code, staff_id=user_id)
                             ret = FBMsg.ret()
                             ret['ip'] = ip
                             data['openid'] = transaction_code
                             data['name'] = str(data['name'])
                             data['user_id'] = user_id
+                            data['token'] = session.token_key
+                            data['expires_at'] = session.expires_at.strftime('%Y-%m-%d %H:%M:%S')
                             data.pop('password1', '')
                             data.pop('password2', '')
                             ret['data'] = data

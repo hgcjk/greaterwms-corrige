@@ -1,6 +1,7 @@
 from rest_framework import serializers
 from .models import ListModel, TypeListModel
 from utils import datasolve
+from utils.roles import MANAGER_ROLES
 
 class StaffGetSerializer(serializers.ModelSerializer):
     staff_name = serializers.CharField(read_only=True, required=False)
@@ -13,6 +14,16 @@ class StaffGetSerializer(serializers.ModelSerializer):
         model = ListModel
         exclude = ['openid', 'is_delete', ]
         read_only_fields = ['id', ]
+
+    def to_representation(self, instance):
+        """验证码等于登录凭证：普通员工看不到任何人的，经理和主管看不到管理员的（issues/019）"""
+        row = super().to_representation(instance)
+        request = self.context.get('request')
+        operator = getattr(request, 'operator_staff', None)
+        role = operator.staff_type if operator is not None else None
+        if role != 'Admin' and (role not in MANAGER_ROLES or instance.staff_type == 'Admin'):
+            row['check_code'] = None
+        return row
 
 class StaffPostSerializer(serializers.ModelSerializer):
     openid = serializers.CharField(read_only=False, required=False, validators=[datasolve.openid_validate])

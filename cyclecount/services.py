@@ -8,19 +8,32 @@ from .models import CyclecountModeDayModel
 
 def sync_day_line(openid, bin_name, goods_code, creater='', create=True):
     """
-    让当天动态盘点行的账面数等于该库位该商品的实际库存合计（issues/012、014）。
-
-    必须在库位库存（stockbin）写完之后调用。create=False 时只更新已有的行，不新建。
+    让当天【尚未完成盘点（cyclecount_status=0）】的动态盘点行账面数等于该库位该商品的实际库存合计。
+    已完成盘点（cyclecount_status=1）的历史快照严禁被后续拣货、上架或移库改写！
     """
-    qty = StockBinModel.objects.filter(openid=openid, bin_name=bin_name,
-                                       goods_code=goods_code).aggregate(sum=Sum('goods_qty'))['sum'] or 0
-    lines = CyclecountModeDayModel.objects.filter(openid=openid, bin_name=bin_name, goods_code=goods_code,
-                                                  create_time__gte=timezone.now().date())
+    qty = StockBinModel.objects.filter(
+        openid=openid,
+        bin_name=bin_name,
+        goods_code=goods_code,
+    ).aggregate(sum=Sum('goods_qty'))['sum'] or 0
+    lines = CyclecountModeDayModel.objects.filter(
+        openid=openid,
+        bin_name=bin_name,
+        goods_code=goods_code,
+        cyclecount_status=0,
+        create_time__gte=timezone.now().date(),
+    )
     if lines.exists():
         lines.update(goods_qty=qty)
     elif create:
-        CyclecountModeDayModel.objects.create(openid=openid, bin_name=bin_name, goods_code=goods_code,
-                                              goods_qty=qty, creater=creater, t_code=Md5.md5(bin_name))
+        CyclecountModeDayModel.objects.create(
+            openid=openid,
+            bin_name=bin_name,
+            goods_code=goods_code,
+            goods_qty=qty,
+            creater=creater,
+            t_code=Md5.md5(bin_name),
+        )
 
 
 def locate_line(queryset, line):

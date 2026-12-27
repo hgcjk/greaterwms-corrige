@@ -696,6 +696,8 @@
               <th class="text-left">{{ $t('outbound.view_dn.dn_code') }}</th>
               <th class="text-right">{{ $t('warehouse.view_binset.bin_name') }}</th>
               <th class="text-right">{{ $t('goods.view_goodslist.goods_code') }}</th>
+              <th class="text-right">{{ $t('stock.view_stocklist.batch_no') }}</th>
+              <th class="text-right">{{ $t('stock.view_stocklist.expiry_date') }}</th>
               <th class="text-right">{{ $t('outbound.pickstock') }}</th>
               <th class="text-right">{{ $t('outbound.pickedstock') }}</th>
               <th class="text-right">Comments</th>
@@ -706,6 +708,8 @@
               <td class="text-left">{{ view.dn_code }}</td>
               <td class="text-right">{{ view.bin_name }}</td>
               <td class="text-right">{{ view.goods_code }}</td>
+              <td class="text-right">{{ view.batch_no || '-' }}</td>
+              <td class="text-right">{{ view.expiry_date || '-' }}</td>
               <td class="text-right">{{ view.pick_qty }}</td>
               <td class="text-right" v-show="picklist_check === 0"></td>
               <td class="text-right" v-show="picklist_check > 0">{{ view.picked_qty }}</td>
@@ -738,12 +742,26 @@
             style="margin-bottom: 5px"
           />
           <div v-for="(item, index) in pickFormData.goodsData" :key="index">
-            <q-input dense outlined square bottom-slots type="number" v-model="item.pick_qty" :label="item.goods_code">
+            <q-input
+              dense
+              outlined
+              square
+              bottom-slots
+              type="number"
+              v-model="item.pick_qty"
+              :label="item.goods_code + (item.batch_no ? ' [' + item.batch_no + ']' : '') + (item.expiry_date ? ' (' + item.expiry_date + ')' : '')"
+            >
               <template v-slot:append>
                 {{ item.bin_name }}
               </template>
             </q-input>
           </div>
+          <q-checkbox
+            dense
+            v-model="pickFormData.create_back_order"
+            :label="$t('outbound.create_back_order_toggle')"
+            style="margin-top: 6px"
+          />
         </q-card-section>
         <div style="float: right; padding: 15px 15px 15px 0">
           <q-btn color="white" text-color="black" style="margin-right: 25px" @click="pickedDataCancel()">{{ $t('cancel') }}</q-btn>
@@ -903,6 +921,7 @@ export default {
         dn_code: '',
         customer: '',
         goodsData: [],
+        create_back_order: false,
         creater: ''
       },
       goodsData1: { bin: '', code: '', qty: '' },
@@ -1659,8 +1678,11 @@ export default {
             })
           }
           if (res.short_pick && res.short_pick.length) {
+            var shortMsg = res.back_order_dn_code
+              ? _this.$t('outbound.short_pick_backorder') + ' ' + res.back_order_dn_code
+              : _this.$t('outbound.short_pick')
             _this.$q.notify({
-              message: _this.$t('outbound.short_pick'),
+              message: shortMsg,
               caption: res.short_pick.map(row => row.bin_name + ' ' + row.goods_code + ': -' + row.short_qty).join('; '),
               icon: 'warning',
               color: 'warning',
@@ -1686,6 +1708,7 @@ export default {
         dn_code: '',
         customer: '',
         goodsData: [],
+        create_back_order: false,
         creater: ''
       }
       _this.goodsDataClear()

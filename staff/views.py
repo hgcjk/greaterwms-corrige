@@ -11,6 +11,7 @@ from .serializers import FileRenderSerializer
 from django.http import StreamingHttpResponse
 from .files import FileRenderCN, FileRenderEN
 from rest_framework.settings import api_settings
+from utils.roles import normalize_role
 
 
 class APIViewSet(viewsets.ModelViewSet):
@@ -38,40 +39,27 @@ class APIViewSet(viewsets.ModelViewSet):
     ordering_fields = ['id', "create_time", "update_time", ]
     filter_class = Filter
 
-    def list(self, request, *args, **kwargs):
-        staff_name = str(request.GET.get('staff_name'))
-        check_code = request.GET.get('check_code')
-        if staff_name == None and check_code == None:
-            return super().list(request, *args, **kwargs)
-        elif staff_name != None and check_code == None:
-            return super().list(request, *args, **kwargs)
-        else:
-            staff_name_obj = ListModel.objects.filter(openid=self.request.auth.openid, staff_name=staff_name,
-                                                      is_delete=False).first()
-            if staff_name_obj is None:
-                raise APIException({"detail": "The user name does not exist"})
-            elif staff_name_obj.is_lock is True:
-                raise APIException({"detail": "The user has been locked. Please contact the administrator"})
-            elif staff_name_obj.error_check_code_counter == 3:
-                staff_name_obj.is_lock = True
-                staff_name_obj.error_check_code_counter = 0
-                staff_name_obj.save()
-                raise APIException({"detail": "The user has been locked. Please contact the administrator"})
-
-            if type(check_code) == str:
-                check_code = int(check_code)
-            if check_code != None:
-                if staff_name_obj.check_code != check_code:
-                    staff_name_obj.error_check_code_counter = int(staff_name_obj.error_check_code_counter) + 1
-                    staff_name_obj.save()
-                    raise APIException({"detail": "The verification code is incorrect"})
-                else:
-                    staff_name_obj.error_check_code_counter = 0
-                    staff_name_obj.save()
-                    return super().list(request, *args, **kwargs)
-            else:
-                return super().list(request, *args, **kwargs)
-
+    def check_admin_row(self, instance=None):
+        """
+        管理员那一行只有管理员能动，也只有管理员能把别人设成管理员；最后一个管理员不能删除或降级，
+        否则整个仓库再也登录不进去（issues/024）。写库前把角色统一成英文代码。
+        """
+        data = self.request.data
+        is_admin = self.request.operator_staff.staff_type == 'Admin'
+        new_role = None
+        if 'staff_type' in data:
+            new_role = normalize_role(data['staff_type'])
+            if new_role is None:
+                raise APIException({"detail": "Unknown Staff Type"})
+            data['staff_type'] = new_role
+        if not is_admin and (new_role == 'Admin' or (instance is not None and instance.staff_type == 'Admin')):
+            raise APIException({"detail": "Permission Denied: Only Admin Can Change Admin"})
+        if instance is not None and instance.staff_type == 'Admin':
+            removing = self.request.method == 'DELETE' or (new_role is not None and new_role != 'Admin')
+            others = ListModel.objects.filter(openid=instance.openid, staff_type='Admin',
+                                              is_delete=False).exclude(id=instance.id)
+            if removing and not others.exists():
+                raise APIException({"detail": "The Last Admin Can Not Be Removed"})
 
     def get_project(self):
         try:
@@ -105,6 +93,7 @@ class APIViewSet(viewsets.ModelViewSet):
     def create(self, request, *args, **kwargs):
         data = self.request.data
         data['openid'] = self.request.auth.openid
+        self.check_admin_row()
         if ListModel.objects.filter(openid=data['openid'], staff_name=data['staff_name'], is_delete=False).exists():
             raise APIException({"detail": "Data exists"})
         else:
@@ -119,6 +108,7 @@ class APIViewSet(viewsets.ModelViewSet):
         if qs.openid != self.request.auth.openid:
             raise APIException({"detail": "Cannot Update Data Which Not Yours"})
         else:
+            self.check_admin_row(qs)
             data = self.request.data
             serializer = self.get_serializer(qs, data=data)
             serializer.is_valid(raise_exception=True)
@@ -131,6 +121,7 @@ class APIViewSet(viewsets.ModelViewSet):
         if qs.openid != self.request.auth.openid:
             raise APIException({"detail": "Cannot Partial Update Data Which Not Yours"})
         else:
+            self.check_admin_row(qs)
             data = self.request.data
             serializer = self.get_serializer(qs, data=data, partial=True)
             serializer.is_valid(raise_exception=True)
@@ -143,6 +134,7 @@ class APIViewSet(viewsets.ModelViewSet):
         if qs.openid != self.request.auth.openid:
             raise APIException({"detail": "Cannot Delete Data Which Not Yours"})
         else:
+            self.check_admin_row(qs)
             qs.is_delete = True
             qs.save()
             serializer = self.get_serializer(qs, many=False)

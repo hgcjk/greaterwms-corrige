@@ -359,6 +359,16 @@ export default {
     }
   },
   outbound: {
+    release_all: 'Lista de separação criada para todos os itens',
+    release_partial: 'Apenas parte do estoque foi alocada, o restante foi movido para pedido pendente',
+    release_none_to_backorder: 'Sem estoque disponível, todo o pedido foi movido para pedido pendente',
+    release_none: 'Ainda sem estoque disponível, nenhuma lista de separação criada',
+    release_line: 'necessário {need}, alocado {picked}, pendente {back}',
+    release_empty: 'Nenhum pedido aguardando liberação',
+    short_pick: 'Separação parcial: a diferença voltou ao estoque disponível sem criar pendência',
+    short_pick_backorder: 'Diferença movida para pedido pendente (endereço marcado para inventário):',
+    create_back_order_toggle: 'Criar pedido pendente automaticamente para a diferença',
+    release_known: 'OK',
     dn: 'Fatura',
     freshorder: 'Pré-fatura',
     neworder: 'Nova fatura',
@@ -403,6 +413,8 @@ export default {
     view_stocklist: {
       goods_code: 'Código de mercadoria',
       goods_desc: 'Descrição do produto',
+      batch_no: 'Lote',
+      expiry_date: 'Data de validade',
       goods_qty: 'A quantidade total',
       onhand_stock: 'Quantidade disponível',
       can_order_stock: 'Quantidade que pode ser colocada',

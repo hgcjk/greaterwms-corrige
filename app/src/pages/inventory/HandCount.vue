@@ -270,6 +270,12 @@ export default defineComponent({
           });
           state.affirmresultVisible = false;
           InitData();
+        })
+        .catch((err) => {
+          $q.notify({
+            type: 'negative',
+            message: (err && err.detail) || t('notice.network_error'),
+          });
         });
     }
 

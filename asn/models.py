@@ -40,6 +40,8 @@ class AsnDetailModel(models.Model):
     goods_weight = models.FloatField(default=0, verbose_name="Goods Weight")
     goods_volume = models.FloatField(default=0, verbose_name="Goods Volume")
     goods_cost = models.FloatField(default=0, verbose_name="Goods Cost")
+    batch_no = models.CharField(max_length=128, default='', blank=True, verbose_name="Batch No")
+    expiry_date = models.DateField(null=True, blank=True, default=None, verbose_name="Expiry Date")
     creater = models.CharField(max_length=255, verbose_name="Who Created")
     openid = models.CharField(max_length=255, verbose_name="Openid")
     is_delete = models.BooleanField(default=False, verbose_name='Delete Label')

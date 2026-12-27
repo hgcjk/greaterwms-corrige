@@ -519,7 +519,7 @@ export default {
           _this.newFormData.staff_type = 'Inbound'
         } else if (_this.newFormData.staff_type === '发货组') {
           _this.newFormData.staff_type = 'Outbound'
-        } else if (_this.newFormData.staff_type === '库存控制') {
+        } else if (_this.newFormData.staff_type === '库存管理') {
           _this.newFormData.staff_type = 'StockControl'
         } else if (_this.newFormData.staff_type === '客户') {
           _this.newFormData.staff_type = 'Customer'
@@ -582,7 +582,9 @@ export default {
     },
     editDataSubmit () {
       var _this = this
-      if (_this.editFormData.staff_type === '经理') {
+      if (_this.editFormData.staff_type === '管理员') {
+        _this.editFormData.staff_type = 'Admin'
+      } else if (_this.editFormData.staff_type === '经理') {
         _this.editFormData.staff_type = 'Manager'
       } else if (_this.editFormData.staff_type === '主管') {
         _this.editFormData.staff_type = 'Supervisor'
@@ -590,7 +592,7 @@ export default {
         _this.editFormData.staff_type = 'Inbound'
       } else if (_this.editFormData.staff_type === '发货组') {
         _this.editFormData.staff_type = 'Outbound'
-      } else if (_this.editFormData.staff_type === '库存控制') {
+      } else if (_this.editFormData.staff_type === '库存管理') {
         _this.editFormData.staff_type = 'StockControl'
       } else if (_this.editFormData.staff_type === '客户') {
         _this.editFormData.staff_type = 'Customer'
@@ -707,9 +709,9 @@ export default {
       _this.height = _this.$q.screen.height - 290 + '' + 'px'
     }
     if (LocalStorage.getItem('lang') === 'zh-hans') {
-      _this.staff_type_list = ['经理', '主管', '收货组', '发货组', '库存控制', '客户', '供应商']
+      _this.staff_type_list = ['经理', '主管', '收货组', '发货组', '库存管理', '客户', '供应商']
     } else {
-      _this.staff_type_list = ['Manager', 'Supervisor', 'Inbount', 'Outbound', 'StockControl', 'Customer', 'Supplier']
+      _this.staff_type_list = ['Manager', 'Supervisor', 'Inbound', 'Outbound', 'StockControl', 'Customer', 'Supplier']
     }
   },
   updated () {

@@ -1,4 +1,5 @@
 from rest_framework import viewsets
+from django.db import transaction
 from .models import StockListModel, StockBinModel
 from . import serializers
 from utils.page import MyPageNumberPagination
@@ -104,21 +105,28 @@ class StockBinViewSet(viewsets.ModelViewSet):
         for line in (source, target):
             sync_day_line(openid, line.bin_name, line.goods_code, creater, create=False)
 
+    @transaction.atomic
     def create(self, request, pk):
-        qs = self.get_object()
+        qs = StockBinModel.objects.select_for_update().filter(id=pk, openid=self.request.auth.openid).first()
+        if qs is None:
+            qs = self.get_object()
         if qs.openid != self.request.auth.openid:
             raise APIException({"detail": "Cannot update data which not yours"})
         else:
             data = self.request.data
-            if 'bin_name' not in data and 'move_to_bin' not in data:
+            if 'bin_name' not in data or 'move_to_bin' not in data:
                 raise APIException({"detail": "Please Enter The Bin Name"})
             else:
-                current_bin_detail = binset.objects.filter(openid=self.request.auth.openid,
+                current_bin_detail = binset.objects.select_for_update().filter(openid=self.request.auth.openid,
                                                    bin_name=str(data['bin_name']), is_delete=False).first()
-                move_to_bin_detail = binset.objects.filter(openid=self.request.auth.openid,
+                move_to_bin_detail = binset.objects.select_for_update().filter(openid=self.request.auth.openid,
                                                    bin_name=str(data['move_to_bin']), is_delete=False).first()
-                goods_qty_change = stocklist.objects.filter(openid=self.request.auth.openid,
+                if current_bin_detail is None or move_to_bin_detail is None:
+                    raise APIException({"detail": "Bin Does Not Exist"})
+                goods_qty_change = stocklist.objects.select_for_update().filter(openid=self.request.auth.openid,
                                                             goods_code=str(data['goods_code'])).first()
+                if goods_qty_change is None:
+                    raise APIException({"detail": "Stock Record Does Not Exist"})
                 if int(data['move_qty']) <= 0:
                     raise APIException({"detail": "Move QTY Must > 0"})
                 else:
@@ -180,6 +188,8 @@ class StockBinViewSet(viewsets.ModelViewSet):
                                                      goods_qty=int(data['move_qty']),
                                                      bin_size=move_to_bin_detail.bin_size,
                                                      bin_property=move_to_bin_detail.bin_property,
+                                                     batch_no=qs.batch_no,
+                                                     expiry_date=qs.expiry_date,
                                                      t_code=Md5.md5(str(data['goods_code'])),
                                                      create_time=qs.create_time
                                                      )
@@ -246,6 +256,8 @@ class StockBinViewSet(viewsets.ModelViewSet):
                                                      goods_qty=int(data['move_qty']),
                                                      bin_size=move_to_bin_detail.bin_size,
                                                      bin_property=move_to_bin_detail.bin_property,
+                                                     batch_no=qs.batch_no,
+                                                     expiry_date=qs.expiry_date,
                                                      t_code=Md5.md5(str(data['goods_code'])),
                                                      create_time=qs.create_time
                                                      )
@@ -262,20 +274,25 @@ class StockBinViewSet(viewsets.ModelViewSet):
                 headers = self.get_success_headers(data)
                 return Response(data, status=200, headers=headers)
 
+    @transaction.atomic
     def update(self, request, *args, **kwargs):
-        qs = StockBinModel.objects.filter(openid=self.request.auth.openid)
+        qs = StockBinModel.objects.select_for_update().filter(openid=self.request.auth.openid)
         data = self.request.data
         for i in range(len(data)):
-            if 'bin_name' not in data[i] and 'move_to_bin' not in data[i]:
+            if 'bin_name' not in data[i] or 'move_to_bin' not in data[i]:
                 raise APIException({"detail": "Please Enter The Bin Name"})
         for j in range(len(data)):
-            current_bin_detail = binset.objects.filter(openid=self.request.auth.openid,
+            current_bin_detail = binset.objects.select_for_update().filter(openid=self.request.auth.openid,
                                                        bin_name=str(data[j]['bin_name']), is_delete=False).first()
-            move_to_bin_detail = binset.objects.filter(openid=self.request.auth.openid,
+            move_to_bin_detail = binset.objects.select_for_update().filter(openid=self.request.auth.openid,
                                                        bin_name=str(data[j]['move_to_bin']), is_delete=False).first()
-            goods_qty_change = stocklist.objects.filter(openid=self.request.auth.openid,
+            if current_bin_detail is None or move_to_bin_detail is None:
+                raise APIException({"detail": "Bin Does Not Exist"})
+            goods_qty_change = stocklist.objects.select_for_update().filter(openid=self.request.auth.openid,
                                                         goods_code=str(data[j]['goods_code'])).first()
             qs_project = qs.filter(t_code=data[j]['t_code']).first()
+            if goods_qty_change is None or qs_project is None:
+                raise APIException({"detail": "Stock Bin Record Does Not Exist"})
             if int(data[j]['move_qty']) <= 0:
                 raise APIException({"detail": "Move QTY Must > 0"})
             else:
@@ -350,6 +367,8 @@ class StockBinViewSet(viewsets.ModelViewSet):
                                                  goods_qty=int(data[j]['move_qty']),
                                                  bin_size=move_to_bin_detail.bin_size,
                                                  bin_property=move_to_bin_detail.bin_property,
+                                                 batch_no=qs_project.batch_no,
+                                                 expiry_date=qs_project.expiry_date,
                                                  t_code=Md5.md5(str(data[j]['goods_code'])),
                                                  create_time=qs_project.create_time
                                                  )
@@ -428,6 +447,8 @@ class StockBinViewSet(viewsets.ModelViewSet):
                                                  goods_qty=int(data[j]['move_qty']),
                                                  bin_size=move_to_bin_detail.bin_size,
                                                  bin_property=move_to_bin_detail.bin_property,
+                                                 batch_no=qs_project.batch_no,
+                                                 expiry_date=qs_project.expiry_date,
                                                  t_code=Md5.md5(str(data[j]['goods_code'])),
                                                  create_time=qs_project.create_time
                                                  )

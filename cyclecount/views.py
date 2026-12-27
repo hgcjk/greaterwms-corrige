@@ -17,7 +17,9 @@ from .filter import QTYRecorderListFilter
 from .serializers import FileRenderSerializer, FileRenderAllSerializer
 from .models import QTYRecorder
 from .models import ManualCyclecountModeModel
+from django.db import transaction
 from django.db.models import Sum
+from rest_framework.exceptions import APIException
 from .services import locate_line
 from stock.views import StockBinViewSet
 from utils.md5 import Md5
@@ -104,22 +106,36 @@ class CyclecountModeDayViewSet(viewsets.ModelViewSet):
         else:
             return self.http_method_not_allowed(request=self.request)
 
+    @transaction.atomic
     def create(self, request, *args, **kwargs):
         data = self.request.data
         for i in range(len(data)):
-            line = locate_line(self.get_queryset(), data[i])
-            line.physical_inventory = data[i]['physical_inventory']
-            line.difference = data[i]['physical_inventory'] - line.goods_qty
+            line = locate_line(self.get_queryset().select_for_update(), data[i])
+            try:
+                phys = int(data[i].get('physical_inventory') or 0)
+            except (TypeError, ValueError):
+                raise APIException({"detail": "Physical Inventory Must Be An Integer"})
+            if phys < 0:
+                raise APIException({"detail": "Physical Inventory Must >= 0"})
+            line.physical_inventory = phys
+            line.difference = line.physical_inventory - line.goods_qty
             line.cyclecount_status = 1
             line.save()
         return Response({"detail": "success"}, status=200)
 
+    @transaction.atomic
     def update(self, request, *args, **kwargs):
         data = self.request.data
         for i in range(len(data)):
-            scan_count_data = locate_line(self.get_queryset(), data[i])
-            scan_count_data.physical_inventory = scan_count_data.physical_inventory + data[i]['physical_inventory']
-            scan_count_data.difference = data[i]['physical_inventory'] - data[i]['goods_qty']
+            scan_count_data = locate_line(self.get_queryset().select_for_update(), data[i])
+            try:
+                added = int(data[i].get('physical_inventory') or 0)
+            except (TypeError, ValueError):
+                raise APIException({"detail": "Physical Inventory Must Be An Integer"})
+            if added < 0:
+                raise APIException({"detail": "Physical Inventory Must >= 0"})
+            scan_count_data.physical_inventory = scan_count_data.physical_inventory + added
+            scan_count_data.difference = scan_count_data.physical_inventory - scan_count_data.goods_qty
             scan_count_data.cyclecount_status = 1
             scan_count_data.save()
         return Response({"detail": "success"}, status=200)
@@ -301,6 +317,7 @@ class GetGoodsCyclecountViewSet(StockBinViewSet):
     """
     pagination_class = None
 
+    @transaction.atomic
     def list(self, request, *args, **kwargs):
         staff_name = staff.objects.filter(openid=self.request.auth.openid, id=self.request.META.get('HTTP_OPERATOR')).first().staff_name
         queryset = self.filter_queryset(self.get_queryset())
@@ -391,22 +408,36 @@ class ManualCyclecountViewSet(viewsets.ModelViewSet):
         else:
             return self.http_method_not_allowed(request=self.request)
 
+    @transaction.atomic
     def create(self, request, *args, **kwargs):
         data = self.request.data
         for i in range(len(data)):
-            line = locate_line(self.get_queryset(), data[i])
-            line.physical_inventory = data[i]['physical_inventory']
-            line.difference = data[i]['physical_inventory'] - line.goods_qty
+            line = locate_line(self.get_queryset().select_for_update(), data[i])
+            try:
+                phys = int(data[i].get('physical_inventory') or 0)
+            except (TypeError, ValueError):
+                raise APIException({"detail": "Physical Inventory Must Be An Integer"})
+            if phys < 0:
+                raise APIException({"detail": "Physical Inventory Must >= 0"})
+            line.physical_inventory = phys
+            line.difference = line.physical_inventory - line.goods_qty
             line.cyclecount_status = 1
             line.save()
         return Response({"detail": "success"}, status=200)
 
+    @transaction.atomic
     def update(self, request, *args, **kwargs):
         data = self.request.data
         for i in range(len(data)):
-            scan_count_data = locate_line(self.get_queryset(), data[i])
-            scan_count_data.physical_inventory = scan_count_data.physical_inventory + data[i]['physical_inventory']
-            scan_count_data.difference = data[i]['physical_inventory'] - data[i]['goods_qty']
+            scan_count_data = locate_line(self.get_queryset().select_for_update(), data[i])
+            try:
+                added = int(data[i].get('physical_inventory') or 0)
+            except (TypeError, ValueError):
+                raise APIException({"detail": "Physical Inventory Must Be An Integer"})
+            if added < 0:
+                raise APIException({"detail": "Physical Inventory Must >= 0"})
+            scan_count_data.physical_inventory = scan_count_data.physical_inventory + added
+            scan_count_data.difference = scan_count_data.physical_inventory - scan_count_data.goods_qty
             scan_count_data.cyclecount_status = 1
             scan_count_data.save()
         return Response({"detail": "success"}, status=200)
