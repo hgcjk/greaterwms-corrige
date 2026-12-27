@@ -354,6 +354,14 @@ export default {
     }
   },
   outbound: {
+    release_all: '已全部生成拣货单',
+    release_partial: '只分配到一部分库存，缺少的已转为欠货单',
+    release_none_to_backorder: '没有可分配的库存，未生成拣货单，整单已转为欠货单',
+    release_none: '仍然没有可分配的库存，未生成拣货单',
+    release_line: '需要 {need}，分配 {picked}，欠 {back}',
+    release_empty: '没有待生成拣货单的发货单',
+    short_pick: '少拣，差额已退回可下单库存，不会自动生成欠货单',
+    release_known: '知道了',
     dn: '发货单',
     freshorder: '预发货单',
     neworder: '新发货单',

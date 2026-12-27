@@ -23,11 +23,14 @@ def login(request, *args, **kwargs):
         else:
             auth.login(request, user)
             user_detail = Users.objects.filter(user_id=user.id).first()
-            staff_id = staff.objects.filter(openid=user_detail.openid, staff_name=str(user_detail.name)).first().id
+            admin_staff = staff.objects.filter(openid=user_detail.openid, staff_type='Admin', is_delete=False)
+            staff_detail = admin_staff.filter(staff_name=str(user_detail.name)).first() or admin_staff.order_by('id').first()
+            if staff_detail is None:
+                return JsonResponse({"code": "1012", "msg": "No Admin Staff In This Warehouse", "data": None, "ip": ip})
             data = {
                 "name": data['name'],
                 'openid': user_detail.openid,
-                "user_id": staff_id
+                "user_id": staff_detail.id
             }
             ret = FBMsg.ret()
             ret['ip'] = ip

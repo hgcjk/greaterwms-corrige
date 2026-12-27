@@ -15,6 +15,34 @@ function getBaseUrl (name) {
 
 const baseurl = getBaseUrl('baseurl.txt')
 
+// 后端出错时 HTTP 状态码也是 200，真正的错误码在返回内容的 status_code 里。
+// 这里把它转成 Promise 失败，页面才会走 .catch，不会再弹"成功"（issues/007）
+function getBusinessError (data) {
+  if (!data || typeof data !== 'object') return null
+  const hasDetail = data.detail && data.detail !== 'success'
+  if (!hasDetail && !(data.status_code >= 400)) return null
+  let message = data.detail
+  if (!hasDetail) {
+    message = Object.keys(data)
+      .filter(key => key !== 'status_code')
+      .map(key => key + ': ' + [].concat(data[key]).join(' '))
+      .join('; ')
+  }
+  return { ...data, detail: message, isBusinessError: true }
+}
+
+// 没有写 .catch 的请求，在这里统一弹出错误，避免静默失败
+window.addEventListener('unhandledrejection', event => {
+  if (event.reason && event.reason.isBusinessError) {
+    event.preventDefault()
+    Notify.create({
+      message: event.reason.detail,
+      icon: 'close',
+      color: 'negative'
+    })
+  }
+})
+
 const axiosInstance = axios.create({
   baseURL: baseurl,
 })
@@ -71,15 +99,10 @@ axiosInstanceAuth.interceptors.request.use(
 
 axiosInstanceAuth.interceptors.response.use(
   function (response) {
-    if (response.data.detail) {
-      if (response.data.detail !== 'success') {
-        Notify.create({
-          message: response.data.detail,
-          icon: 'close',
-          color: 'negative',
-          timeout: 1500
-        })
-      }
+    const businessError = getBusinessError(response.data)
+    if (businessError) {
+      Loading.hide()
+      return Promise.reject(businessError)
     }
     if (response.data.results) {
       var sslcheck = baseurl.split(':')
@@ -344,15 +367,10 @@ axiosInstance.interceptors.request.use(
 
 axiosInstance.interceptors.response.use(
   function (response) {
-    if (response.data.detail) {
-      if (response.data.detail !== 'success') {
-        Notify.create({
-          message: response.data.detail,
-          icon: 'close',
-          color: 'negative',
-          timeout: 1500
-        })
-      }
+    const businessError = getBusinessError(response.data)
+    if (businessError) {
+      Loading.hide()
+      return Promise.reject(businessError)
     }
     Loading.hide()
     return response.data
@@ -493,15 +511,10 @@ axiosFile.interceptors.request.use(
 
 axiosFile.interceptors.response.use(
   function (response) {
-    if (response.data.detail) {
-      if (response.data.detail !== 'success') {
-        Notify.create({
-          message: response.data.detail,
-          icon: 'close',
-          color: 'negative',
-          timeout: 1500
-        })
-      }
+    const businessError = getBusinessError(response.data)
+    if (businessError) {
+      Loading.hide()
+      return Promise.reject(businessError)
     }
     Loading.hide()
     return response

@@ -2,22 +2,18 @@ from userprofile.models import Users
 import re, base64, json
 from rest_framework.exceptions import APIException
 
+def has_script_tag(data):
+    """只拦真正的 <script 标签，不拦 Description、Selected 这类正常文字。SQL 注入由 Django ORM 参数化处理。"""
+    return re.search(r'<\s*/?\s*script', str(data), re.IGNORECASE) is not None
+
 def data_validate(data):
-    script_obj = re.findall(r'script', str(data), re.IGNORECASE)
-    select_obj = re.findall(r'select', str(data), re.IGNORECASE)
-    if script_obj:
-        raise APIException({'detail': 'Bad Data can‘not be store'})
-    elif select_obj:
+    if has_script_tag(data):
         raise APIException({'detail': 'Bad Data can‘not be store'})
     else:
         return data
 
 def qty_0_data_validate(data):
-    script_obj = re.findall(r'script', str(data), re.IGNORECASE)
-    select_obj = re.findall(r'select', str(data), re.IGNORECASE)
-    if script_obj:
-        raise APIException({'detail': 'Bad Data can‘not be store'})
-    elif select_obj:
+    if has_script_tag(data):
         raise APIException({'detail': 'Bad Data can‘not be store'})
     else:
         if data > 0:
@@ -26,11 +22,7 @@ def qty_0_data_validate(data):
             raise APIException({'detail': 'Qty Must > 0'})
 
 def qty_data_validate(data):
-    script_obj = re.findall(r'script', str(data), re.IGNORECASE)
-    select_obj = re.findall(r'select', str(data), re.IGNORECASE)
-    if script_obj:
-        raise APIException({'detail': 'Bad Data can‘not be store'})
-    elif select_obj:
+    if has_script_tag(data):
         raise APIException({'detail': 'Bad Data can‘not be store'})
     else:
         if data >= 0:
@@ -51,11 +43,7 @@ def appid_validate(data):
         raise APIException({'detail': 'User does not exists'})
 
 def asn_data_validate(data):
-    script_obj = re.findall(r'script', str(data), re.IGNORECASE)
-    select_obj = re.findall(r'select', str(data), re.IGNORECASE)
-    if script_obj:
-        raise APIException({'detail': 'Bad Data can‘not be store'})
-    elif select_obj:
+    if has_script_tag(data):
         raise APIException({'detail': 'Bad Data can‘not be store'})
     else:
         asn_last_code = re.findall(r'\d+', str(data), re.IGNORECASE)
@@ -66,11 +54,7 @@ def asn_data_validate(data):
         return data
 
 def dn_data_validate(data):
-    script_obj = re.findall(r'script', str(data), re.IGNORECASE)
-    select_obj = re.findall(r'select', str(data), re.IGNORECASE)
-    if script_obj:
-        raise APIException({'detail': 'Bad Data can‘not be store'})
-    elif select_obj:
+    if has_script_tag(data):
         raise APIException({'detail': 'Bad Data can‘not be store'})
     else:
         dn_last_code = re.findall(r'\d+', str(data), re.IGNORECASE)

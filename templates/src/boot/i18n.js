@@ -15,7 +15,7 @@ if (LocalStorage.has('lang')) {
 
 const i18n = new VueI18n({
   locale: lang,
-  fallbackLocale: lang,
+  fallbackLocale: 'en-US',
   messages
 })
 

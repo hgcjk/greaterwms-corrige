@@ -20,6 +20,10 @@ class AsnListModel(models.Model):
         verbose_name = 'ASN List'
         verbose_name_plural = "ASN List"
         ordering = ['-id']
+        constraints = [
+            models.UniqueConstraint(fields=['openid', 'asn_code'], condition=models.Q(is_delete=False),
+                                    name='asnlist_unique_active_code'),
+        ]
 
 class AsnDetailModel(models.Model):
     asn_code = models.CharField(max_length=255, verbose_name="ASN Code")

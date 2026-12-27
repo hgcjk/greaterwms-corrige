@@ -21,6 +21,10 @@ class DnListModel(models.Model):
         verbose_name = 'DN List'
         verbose_name_plural = "DN List"
         ordering = ['-id']
+        constraints = [
+            models.UniqueConstraint(fields=['openid', 'dn_code'], condition=models.Q(is_delete=False),
+                                    name='dnlist_unique_active_code'),
+        ]
 
 class DnDetailModel(models.Model):
     dn_code = models.CharField(max_length=255, verbose_name="DN Code")

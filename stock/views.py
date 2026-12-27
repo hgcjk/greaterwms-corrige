@@ -10,6 +10,8 @@ from .filter import StockListFilter, StockBinFilter
 from rest_framework.exceptions import APIException
 from stock.models import StockListModel as stocklist
 from binset.models import ListModel as binset
+from cyclecount.models import QTYRecorder as qtychangerecorder
+from staff.models import ListModel as staff
 from .serializers import FileListRenderSerializer, FileBinListRenderSerializer
 from django.http import StreamingHttpResponse
 from .files import FileListRenderCN, FileListRenderEN, FileBinListRenderCN, FileBinListRenderEN
@@ -83,6 +85,25 @@ class StockBinViewSet(viewsets.ModelViewSet):
         else:
             return self.http_method_not_allowed(request=self.request)
 
+    def after_move(self, source, target, move_qty, current_bin_detail):
+        """
+        移库收尾（issues/014）：写两条流水、删掉空的库位行、源库位没货时标成空库位、更新当天已有的盘点行。
+        """
+        from cyclecount.services import sync_day_line
+        openid = self.request.auth.openid
+        operator = staff.objects.filter(openid=openid, id=self.request.META.get('HTTP_OPERATOR')).first()
+        creater = operator.staff_name if operator else ''
+        for line, qty in ((source, 0 - move_qty), (target, move_qty)):
+            qtychangerecorder.objects.create(openid=openid, mode_code='MOVE', bin_name=line.bin_name,
+                                             goods_code=line.goods_code, goods_desc=line.goods_desc,
+                                             goods_qty=qty, store_code=line.t_code, creater=creater)
+        StockBinModel.objects.filter(openid=openid, goods_qty=0, pick_qty=0, picked_qty=0).delete()
+        if StockBinModel.objects.filter(openid=openid, bin_name=source.bin_name, goods_qty__gt=0).exists() is False:
+            current_bin_detail.empty_label = True
+            current_bin_detail.save()
+        for line in (source, target):
+            sync_day_line(openid, line.bin_name, line.goods_code, creater, create=False)
+
     def create(self, request, pk):
         qs = self.get_object()
         if qs.openid != self.request.auth.openid:
@@ -152,7 +173,7 @@ class StockBinViewSet(viewsets.ModelViewSet):
                                 goods_qty_change.hold_stock = goods_qty_change.hold_stock + int(data['move_qty'])
                             else:
                                 pass
-                        StockBinModel.objects.create(openid=self.request.auth.openid,
+                        target_line = StockBinModel.objects.create(openid=self.request.auth.openid,
                                                      bin_name=str(data['move_to_bin']),
                                                      goods_code=str(data['goods_code']),
                                                      goods_desc=goods_qty_change.goods_desc,
@@ -167,13 +188,7 @@ class StockBinViewSet(viewsets.ModelViewSet):
                             move_to_bin_detail.save()
                         goods_qty_change.save()
                         qs.save()
-                        delete_data = StockBinModel.objects.filter(openid=self.request.auth.openid,
-                                                                   goods_qty=0,
-                                                                   pick_qty=0,
-                                                                   picked_qty=0)
-                        if delete_data.exists():
-                            for i in delete_data:
-                                i.delete()
+                        self.after_move(qs, target_line, int(data['move_qty']), current_bin_detail)
                     elif bin_move_qty_res == 0:
                         qs.goods_qty = qs.pick_qty
                         if current_bin_detail.bin_property == 'Damage':
@@ -224,7 +239,7 @@ class StockBinViewSet(viewsets.ModelViewSet):
                                 goods_qty_change.hold_stock = goods_qty_change.hold_stock + int(data['move_qty'])
                             else:
                                 pass
-                        StockBinModel.objects.create(openid=self.request.auth.openid,
+                        target_line = StockBinModel.objects.create(openid=self.request.auth.openid,
                                                      bin_name=str(data['move_to_bin']),
                                                      goods_code=str(data['goods_code']),
                                                      goods_desc=goods_qty_change.goods_desc,
@@ -239,17 +254,7 @@ class StockBinViewSet(viewsets.ModelViewSet):
                             move_to_bin_detail.save()
                         goods_qty_change.save()
                         qs.save()
-                        if StockBinModel.objects.filter(openid=self.request.auth.openid,
-                                                        bin_name=str(data['bin_name'])).exists() is False:
-                            current_bin_detail.empty_label = True
-                            current_bin_detail.save()
-                        delete_data = StockBinModel.objects.filter(openid=self.request.auth.openid,
-                                                                   goods_qty=0,
-                                                                   pick_qty=0,
-                                                                   picked_qty=0)
-                        if delete_data.exists():
-                            for i in delete_data:
-                                i.delete()
+                        self.after_move(qs, target_line, int(data['move_qty']), current_bin_detail)
                     elif bin_move_qty_res < 0:
                         raise APIException({"detail": "Move Qty must < Bin Goods Qty"})
                     else:
@@ -338,7 +343,7 @@ class StockBinViewSet(viewsets.ModelViewSet):
                             goods_qty_change.hold_stock = goods_qty_change.hold_stock + int(data[j]['move_qty'])
                         else:
                             pass
-                    StockBinModel.objects.create(openid=self.request.auth.openid,
+                    target_line = StockBinModel.objects.create(openid=self.request.auth.openid,
                                                  bin_name=str(data[j]['move_to_bin']),
                                                  goods_code=str(data[j]['goods_code']),
                                                  goods_desc=goods_qty_change.goods_desc,
@@ -353,13 +358,7 @@ class StockBinViewSet(viewsets.ModelViewSet):
                         move_to_bin_detail.save()
                     goods_qty_change.save()
                     qs_project.save()
-                    delete_data = StockBinModel.objects.filter(openid=self.request.auth.openid,
-                                                               goods_qty=0,
-                                                               pick_qty=0,
-                                                               picked_qty=0)
-                    if delete_data.exists():
-                        for i in delete_data:
-                            i.delete()
+                    self.after_move(qs_project, target_line, int(data[j]['move_qty']), current_bin_detail)
                 elif bin_move_qty_res == 0:
                     qs_project.goods_qty = qs_project.pick_qty
                     if current_bin_detail.bin_property == 'Damage':
@@ -422,7 +421,7 @@ class StockBinViewSet(viewsets.ModelViewSet):
                             goods_qty_change.hold_stock = goods_qty_change.hold_stock + int(data[j]['move_qty'])
                         else:
                             pass
-                    StockBinModel.objects.create(openid=self.request.auth.openid,
+                    target_line = StockBinModel.objects.create(openid=self.request.auth.openid,
                                                  bin_name=str(data[j]['move_to_bin']),
                                                  goods_code=str(data[j]['goods_code']),
                                                  goods_desc=goods_qty_change.goods_desc,
@@ -437,17 +436,7 @@ class StockBinViewSet(viewsets.ModelViewSet):
                         move_to_bin_detail.save()
                     goods_qty_change.save()
                     qs_project.save()
-                    if StockBinModel.objects.filter(openid=self.request.auth.openid,
-                                                    bin_name=str(data[j]['bin_name'])).exists() is False:
-                        current_bin_detail.empty_label = True
-                        current_bin_detail.save()
-                    delete_data = StockBinModel.objects.filter(openid=self.request.auth.openid,
-                                                               goods_qty=0,
-                                                               pick_qty=0,
-                                                               picked_qty=0)
-                    if delete_data.exists():
-                        for i in delete_data:
-                            i.delete()
+                    self.after_move(qs_project, target_line, int(data[j]['move_qty']), current_bin_detail)
                 elif bin_move_qty_res < 0:
                     raise APIException({"detail": "Move Qty must < Bin Goods Qty"})
                 else:

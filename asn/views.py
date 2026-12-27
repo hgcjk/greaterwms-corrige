@@ -6,6 +6,7 @@ from utils.page import MyPageNumberPagination
 from utils.datasolve import sumOfList, transportation_calculate
 from utils.fbmsg import FBMsg
 from utils.md5 import Md5
+from utils.order_code import next_order_code
 from rest_framework.filters import OrderingFilter
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework.response import Response
@@ -20,9 +21,8 @@ from stock.models import StockBinModel as stockbin
 from binset.models import ListModel as binset
 from scanner.models import ListModel as scanner
 from cyclecount.models import QTYRecorder as qtychangerecorder
-from cyclecount.models import CyclecountModeDayModel as cyclecount
+from cyclecount.services import sync_day_line
 from django.db.models import Q
-from django.db.models import Sum
 from .serializers import FileListRenderSerializer, FileDetailRenderSerializer
 from django.http import StreamingHttpResponse
 from django.utils import timezone
@@ -61,7 +61,7 @@ class AsnListViewSet(viewsets.ModelViewSet):
         if self.request.user:
             empty_qs = AsnListModel.objects.filter(Q(openid=self.request.auth.openid, asn_status=1, is_delete=False) & Q(supplier=''))
             cur_date = timezone.now()
-            date_check = relativedelta(day=1)
+            date_check = relativedelta(days=1)
             if len(empty_qs) > 0:
                 for i in range(len(empty_qs)):
                     if empty_qs[i].create_time <= cur_date - date_check:
@@ -93,19 +93,11 @@ class AsnListViewSet(viewsets.ModelViewSet):
         data['openid'] = self.request.auth.openid
         custom_asn = self.request.GET.get('custom_asn', '')
         if custom_asn:
+            if AsnListModel.objects.filter(openid=self.request.auth.openid, asn_code=custom_asn, is_delete=False).exists():
+                raise APIException({"detail": "ASN Code Already Exists"})
             data['asn_code'] = custom_asn
         else:
-            qs_set = AsnListModel.objects.filter(openid=self.request.auth.openid)
-            order_day =str(timezone.now().strftime('%Y%m%d'))
-            if len(qs_set) > 0:
-                asn_last_code = qs_set.order_by('-id').first().asn_code
-                if str(asn_last_code[3:11]) == order_day:
-                    order_create_no = str(int(asn_last_code[11:]) + 1)
-                    data['asn_code'] = 'ASN' + order_day + order_create_no
-                else:
-                    data['asn_code'] = 'ASN' + order_day + '1'
-            else:
-                data['asn_code'] = 'ASN' + order_day + '1'
+            data['asn_code'] = next_order_code(AsnListModel, 'asn_code', 'ASN', self.request.auth.openid)
         data['bar_code'] = Md5.md5(data['asn_code'])
         serializer = self.get_serializer(data=data)
         serializer.is_valid(raise_exception=True)
@@ -673,7 +665,7 @@ class AsnSortedViewSet(viewsets.ModelViewSet):
                     asn_detail.asn_status = 5
                     asn_detail.save()
                     goods_qty_change.save()
-                    if goods_qty_change.goods_qty == 0 and goods_qty_change.back_order_stock == 0:
+                    if goods_qty_change.is_blank():
                         goods_qty_change.delete()
                 else:
                     asn_detail.goods_actual_qty = int(data['goodsData'][j].get('goods_actual_qty'))
@@ -702,7 +694,7 @@ class AsnSortedViewSet(viewsets.ModelViewSet):
                     asn_detail.asn_status = 4
                     asn_detail.save()
                     goods_qty_change.save()
-                    if goods_qty_change.goods_qty == 0 and goods_qty_change.back_order_stock == 0:
+                    if goods_qty_change.is_blank():
                         goods_qty_change.delete()
             if AsnDetailModel.objects.filter(openid=self.request.auth.openid, asn_code=str(data['asn_code']),
                                                       asn_status=4, supplier=str(data['supplier'])).exists():
@@ -739,7 +731,7 @@ class AsnSortedViewSet(viewsets.ModelViewSet):
                     asn_detail.asn_status = 5
                     asn_detail.save()
                     goods_qty_change.save()
-                    if goods_qty_change.goods_qty == 0 and goods_qty_change.back_order_stock == 0:
+                    if goods_qty_change.is_blank():
                         goods_qty_change.delete()
                 else:
                     asn_detail.goods_actual_qty = int(data['goodsData'][j].get('goods_actual_qty'))
@@ -768,7 +760,7 @@ class AsnSortedViewSet(viewsets.ModelViewSet):
                     asn_detail.asn_status = 4
                     asn_detail.save()
                     goods_qty_change.save()
-                    if goods_qty_change.goods_qty == 0 and goods_qty_change.back_order_stock == 0:
+                    if goods_qty_change.is_blank():
                         goods_qty_change.delete()
             if AsnDetailModel.objects.filter(openid=self.request.auth.openid, asn_code=str(data['asn_code']),
                                                       asn_status=4).exists():
@@ -873,29 +865,8 @@ class MoveToBinViewSet(viewsets.ModelViewSet):
                                                              store_code=store_code,
                                                              creater=str(staff_name)
                                                              )
-                            cur_date = timezone.now().date()
-                            line_data = cyclecount.objects.filter(openid=self.request.auth.openid,
-                                                                  bin_name=str(data['bin_name']),
-                                                                  goods_code=str(data['goods_code']),
-                                                                  create_time__gte=cur_date)
-                            bin_check = stockbin.objects.filter(openid=self.request.auth.openid,
-                                                                bin_name=str(data['bin_name']),
-                                                                goods_code=str(data['goods_code']),
-                                                                )
-                            if bin_check.exists():
-                                bin_stock = bin_check.aggregate(sum=Sum('goods_qty'))["sum"]
-                            else:
-                                bin_stock = 0
-                            if line_data.exists():
-                                line_data.goods_qty = bin_stock + int(data['qty'])
-                                line_data.update(goods_qty=line_data.goods_qty)
-                            else:
-                                cyclecount.objects.create(openid=self.request.auth.openid,
-                                                          bin_name=str(data['bin_name']),
-                                                          goods_code=str(data['goods_code']),
-                                                          goods_qty=int(data['qty']),
-                                                          creater=str(staff_name)
-                                                          )
+                            sync_day_line(self.request.auth.openid, str(data['bin_name']),
+                                          str(data['goods_code']), str(staff_name))
                             if bin_detail.empty_label is True:
                                 bin_detail.empty_label = False
                                 bin_detail.save()
@@ -913,30 +884,6 @@ class MoveToBinViewSet(viewsets.ModelViewSet):
                                 goods_qty_change.hold_stock = goods_qty_change.hold_stock + int(data['qty'])
                             else:
                                 goods_qty_change.can_order_stock = goods_qty_change.can_order_stock + int(data['qty'])
-                            cur_date = timezone.now().date()
-                            line_data = cyclecount.objects.filter(openid=self.request.auth.openid,
-                                                                  bin_name=str(data['bin_name']),
-                                                                  goods_code=str(data['goods_code']),
-                                                                  create_time__gte=cur_date)
-                            bin_check = stockbin.objects.filter(openid=self.request.auth.openid,
-                                                                bin_name=str(data['bin_name']),
-                                                                goods_code=str(data['goods_code']),
-                                                                )
-                            if bin_check.exists():
-                                bin_stock = bin_check.aggregate(sum=Sum('goods_qty'))["sum"]
-                            else:
-                                bin_stock = 0
-                            if line_data.exists():
-                                line_data.goods_qty = bin_stock + int(data['qty'])
-                                line_data.update(goods_qty=line_data.goods_qty)
-                            else:
-                                cyclecount.objects.create(openid=self.request.auth.openid,
-                                                          bin_name=str(data['bin_name']),
-                                                          goods_code=str(data['goods_code']),
-                                                          goods_qty=int(data['qty']),
-                                                          creater=str(staff_name),
-                                                          t_code=Md5.md5(str(data['bin_name']))
-                                                          )
                             qs.save()
                             goods_qty_change.save()
                             if AsnDetailModel.objects.filter(openid=self.request.auth.openid,
@@ -966,6 +913,8 @@ class MoveToBinViewSet(viewsets.ModelViewSet):
                                                              store_code=store_code,
                                                              creater=str(staff_name)
                                                              )
+                            sync_day_line(self.request.auth.openid, str(data['bin_name']),
+                                          str(data['goods_code']), str(staff_name))
                             if bin_detail.empty_label is True:
                                 bin_detail.empty_label = False
                                 bin_detail.save()
@@ -1033,29 +982,8 @@ class MoveToBinViewSet(viewsets.ModelViewSet):
                                                              store_code=store_code,
                                                              creater=str(staff_name)
                                                              )
-                            cur_date = timezone.now().date()
-                            line_data = cyclecount.objects.filter(openid=self.request.auth.openid,
-                                                                  bin_name=str(data['bin_name']),
-                                                                  goods_code=str(data['res_data'][i]['goods_code']),
-                                                                  create_time__gte=cur_date)
-                            bin_check = stockbin.objects.filter(openid=self.request.auth.openid,
-                                                                bin_name=str(data['bin_name']),
-                                                                goods_code=str(data['res_data'][i]['goods_code']),
-                                                                )
-                            if bin_check.exists():
-                                bin_stock = bin_check.aggregate(sum=Sum('goods_qty'))["sum"]
-                            else:
-                                bin_stock = 0
-                            if line_data.exists():
-                                line_data.goods_qty = bin_stock + int(data['res_data'][i]['qty'])
-                                line_data.update(goods_qty=line_data.goods_qty)
-                            else:
-                                cyclecount.objects.create(openid=self.request.auth.openid,
-                                                          bin_name=str(data['bin_name']),
-                                                          goods_code=str(data['res_data'][i]['goods_code']),
-                                                          goods_qty=int(data['res_data'][i]['qty']),
-                                                          creater=str(staff_name)
-                                                          )
+                            sync_day_line(self.request.auth.openid, str(data['bin_name']),
+                                          str(data['res_data'][i]['goods_code']), str(staff_name))
                             if bin_detail.empty_label == True:
                                 bin_detail.empty_label = False
                                 bin_detail.save()
@@ -1073,30 +1001,6 @@ class MoveToBinViewSet(viewsets.ModelViewSet):
                                 goods_qty_change.hold_stock = goods_qty_change.hold_stock + int(data['res_data'][i]['qty'])
                             else:
                                 goods_qty_change.can_order_stock = goods_qty_change.can_order_stock + int(data['res_data'][i]['qty'])
-                            cur_date = timezone.now().date()
-                            line_data = cyclecount.objects.filter(openid=self.request.auth.openid,
-                                                                  bin_name=str(data['bin_name']),
-                                                                  goods_code=str(data['res_data'][i]['goods_code']),
-                                                                  create_time__gte=cur_date)
-                            bin_check = stockbin.objects.filter(openid=self.request.auth.openid,
-                                                                bin_name=str(data['bin_name']),
-                                                                goods_code=str(data['res_data'][i]['goods_code']),
-                                                                )
-                            if bin_check.exists():
-                                bin_stock = bin_check.aggregate(sum=Sum('goods_qty'))["sum"]
-                            else:
-                                bin_stock = 0
-                            if line_data.exists():
-                                line_data.goods_qty = bin_stock + int(data['res_data'][i]['qty'])
-                                line_data.update(goods_qty=line_data.goods_qty)
-                            else:
-                                cyclecount.objects.create(openid=self.request.auth.openid,
-                                                          bin_name=str(data['bin_name']),
-                                                          goods_code=str(data['res_data'][i]['goods_code']),
-                                                          goods_qty=int(data['res_data'][i]['qty']),
-                                                          creater=str(staff_name),
-                                                          t_code=Md5.md5(str(data['bin_name']))
-                                                          )
                             qs.save()
                             goods_qty_change.save()
                             if AsnDetailModel.objects.filter(openid=self.request.auth.openid,
@@ -1126,6 +1030,8 @@ class MoveToBinViewSet(viewsets.ModelViewSet):
                                                              store_code=store_code,
                                                              creater=str(staff_name)
                                                              )
+                            sync_day_line(self.request.auth.openid, str(data['bin_name']),
+                                          str(data['res_data'][i]['goods_code']), str(staff_name))
                             if bin_detail.empty_label == True:
                                 bin_detail.empty_label = False
                                 bin_detail.save()
@@ -1150,7 +1056,7 @@ class FileListDownloadView(viewsets.ModelViewSet):
             empty_qs = AsnListModel.objects.filter(
                 Q(openid=self.request.auth.openid, asn_status=1, is_delete=False) & Q(supplier=''))
             cur_date = timezone.now()
-            date_check = relativedelta(day=1)
+            date_check = relativedelta(days=1)
             if len(empty_qs) > 0:
                 for i in range(len(empty_qs)):
                     if empty_qs[i].create_time <= cur_date - date_check:

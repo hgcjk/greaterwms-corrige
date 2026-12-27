@@ -70,7 +70,8 @@ class SannerGoodsTagView(viewsets.ModelViewSet):
         data=self.request.GET.get('asn_code')
         instance = self.get_object()
         serializer = self.get_serializer(instance)
-        good_detail=AsnDetailModel.objects.filter(asn_code=data,goods_code=serializer.data['goods_code']).first()
+        good_detail=AsnDetailModel.objects.filter(openid=self.request.auth.openid, asn_code=data,
+                                                  goods_code=serializer.data['goods_code'], is_delete=False).first()
         if good_detail is None:
             raise APIException({"detail":"The product label does not exist"})
         else:

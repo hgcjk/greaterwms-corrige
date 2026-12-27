@@ -132,9 +132,7 @@ class MultipleViewSet(viewsets.ModelViewSet):
     pagination_class = MyPageNumberPagination
     permission_classes = []
     throttle_classes = []
-    filter_backends = [DjangoFilterBackend, OrderingFilter, ]
-    ordering_fields = ['-id', ]
-    filter_class = Filter
+    filter_backends = []
 
     def get_project(self):
         try:
@@ -155,6 +153,6 @@ class MultipleViewSet(viewsets.ModelViewSet):
 
     def get_serializer_class(self):
         if self.action in ['list', 'retrieve']:
-            return serializers.WarehouseGetSerializer
+            return serializers.WarehousePublicSerializer
         else:
             return self.http_method_not_allowed(request=self.request)

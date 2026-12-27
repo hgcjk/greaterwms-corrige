@@ -20,6 +20,14 @@ class WarehouseGetSerializer(serializers.ModelSerializer):
         read_only_fields = ['id', ]
 
 
+class WarehousePublicSerializer(serializers.ModelSerializer):
+    """不登录就能看到的字段。绝不能包含 openid：它就是登录凭证（issues/002）"""
+    class Meta:
+        model = ListModel
+        fields = ['id', 'warehouse_name']
+        read_only_fields = fields
+
+
 class WarehousePostSerializer(serializers.ModelSerializer):
     openid = serializers.CharField(read_only=False, required=False, validators=[datasolve.openid_validate])
     warehouse_name = serializers.CharField(read_only=False, required=True, validators=[datasolve.data_validate],

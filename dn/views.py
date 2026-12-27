@@ -25,7 +25,7 @@ from cyclecount.models import CyclecountModeDayModel as cyclecount
 from django.db.models import Q
 from django.db.models import Sum
 from utils.md5 import Md5
-import re
+from utils.order_code import next_order_code
 from .serializers import FileListRenderSerializer, FileDetailRenderSerializer
 from django.http import StreamingHttpResponse
 from django.utils import timezone
@@ -66,7 +66,7 @@ class DnListViewSet(viewsets.ModelViewSet):
             empty_qs = DnListModel.objects.filter(
                 Q(openid=self.request.auth.openid, dn_status=1, is_delete=False) & Q(customer=''))
             cur_date = timezone.now()
-            date_check = relativedelta(day=1)
+            date_check = relativedelta(days=1)
             if len(empty_qs) > 0:
                 for i in range(len(empty_qs)):
                     if empty_qs[i].create_time <= cur_date - date_check:
@@ -97,19 +97,11 @@ class DnListViewSet(viewsets.ModelViewSet):
         data['openid'] = self.request.auth.openid
         custom_dn = self.request.GET.get('custom_dn', '')
         if custom_dn:
+            if DnListModel.objects.filter(openid=self.request.auth.openid, dn_code=custom_dn, is_delete=False).exists():
+                raise APIException({"detail": "DN Code Already Exists"})
             data['dn_code'] = custom_dn
         else:
-            qs_set = DnListModel.objects.filter(openid=self.request.auth.openid)
-            order_day = str(timezone.now().strftime('%Y%m%d'))
-            if len(qs_set) > 0:
-                dn_last_code = qs_set.order_by('-id').first().dn_code
-                if dn_last_code[2:10] == order_day:
-                    order_create_no = str(int(dn_last_code[10:]) + 1)
-                    data['dn_code'] = 'DN' + order_day + order_create_no
-                else:
-                    data['dn_code'] = 'DN' + order_day + '1'
-            else:
-                data['dn_code'] = 'DN' + order_day + '1'
+            data['dn_code'] = next_order_code(DnListModel, 'dn_code', 'DN', self.request.auth.openid)
         data['bar_code'] = Md5.md5(str(data['dn_code']))
         serializer = self.get_serializer(data=data)
         serializer.is_valid(raise_exception=True)
@@ -218,8 +210,7 @@ class DnDetailViewSet(viewsets.ModelViewSet):
                     goods_weight = round(goods_detail.goods_weight * int(data['goods_qty'][j]) / 1000, 4)
                     goods_volume = round(goods_detail.unit_volume * int(data['goods_qty'][j]), 4)
                     goods_cost = round(goods_detail.goods_price * int(data['goods_qty'][j]), 2)
-                    if stocklist.objects.filter(openid=self.request.auth.openid, goods_code=str(data['goods_code'][j]),
-                                                can_order_stock__gte=0).exists():
+                    if stocklist.objects.filter(openid=self.request.auth.openid, goods_code=str(data['goods_code'][j])).exists():
                         goods_qty_change = stocklist.objects.filter(openid=self.request.auth.openid,
                                                                     goods_code=str(data['goods_code'][j])).first()
                         goods_qty_change.dn_stock = goods_qty_change.dn_stock + int(data['goods_qty'][j])
@@ -346,8 +337,7 @@ class DnDetailViewSet(viewsets.ModelViewSet):
                     goods_weight = round(goods_detail.goods_weight * int(data['goods_qty'][j]) / 1000, 4)
                     goods_volume = round(goods_detail.unit_volume * int(data['goods_qty'][j]), 4)
                     goods_cost = round(goods_detail.goods_price * int(data['goods_qty'][j]), 2)
-                    if stocklist.objects.filter(openid=self.request.auth.openid, goods_code=str(data['goods_code'][j]),
-                                                can_order_stock__gte=0).exists():
+                    if stocklist.objects.filter(openid=self.request.auth.openid, goods_code=str(data['goods_code'][j])).exists():
                         goods_qty_change = stocklist.objects.filter(openid=self.request.auth.openid,
                                                                     goods_code=str(data['goods_code'][j])).first()
                         goods_qty_change.dn_stock = goods_qty_change.dn_stock + int(data['goods_qty'][j])
@@ -580,8 +570,6 @@ class DnNewOrderViewSet(viewsets.ModelViewSet):
                         goods_qty_change.can_order_stock = goods_qty_change.can_order_stock - dn_detail_list[i].goods_qty
                         goods_qty_change.ordered_stock = goods_qty_change.ordered_stock + dn_detail_list[i].goods_qty
                         goods_qty_change.dn_stock = goods_qty_change.dn_stock - dn_detail_list[i].goods_qty
-                        if goods_qty_change.can_order_stock < 0:
-                            goods_qty_change.can_order_stock = 0
                         goods_qty_change.save()
                     dn_detail_list.update(dn_status=2)
                     qs.save()
@@ -630,323 +618,112 @@ class DnOrderReleaseViewSet(viewsets.ModelViewSet):
         qs = self.get_queryset()
         staff_name = staff.objects.filter(openid=self.request.auth.openid,
                                           id=self.request.META.get('HTTP_OPERATOR')).first().staff_name
-        for v in range(len(qs)):
-            dn_detail_list = DnDetailModel.objects.filter(openid=self.request.auth.openid, dn_code=qs[v].dn_code,
-                                                          dn_status=2, is_delete=False)
-            picking_list = []
-            picking_list_label = 0
-            back_order_list = []
-            back_order_list_label = 0
-            back_order_goods_weight_list = []
-            back_order_goods_volume_list = []
-            back_order_goods_cost_list = []
-            back_order_base_code = DnListModel.objects.filter(openid=self.request.auth.openid,
-                                                              is_delete=False).order_by('-id').first().dn_code
-            dn_last_code = re.findall(r'\d+', str(back_order_base_code), re.IGNORECASE)
-            back_order_dn_code = 'DN' + str(int(dn_last_code[0]) + 1).zfill(8)
-            bar_code = Md5.md5(back_order_dn_code)
-            total_weight = qs[v].total_weight
-            total_volume = qs[v].total_volume
-            total_cost = qs[v].total_cost
-            for i in range(len(dn_detail_list)):
-                goods_detail = goods.objects.filter(openid=self.request.auth.openid,
-                                                    goods_code=str(dn_detail_list[i].goods_code),
-                                                    is_delete=False).first()
-                if stocklist.objects.filter(openid=self.request.auth.openid,
-                                            goods_code=str(dn_detail_list[i].goods_code)).exists() is False:
-                    stocklist.objects.create(openid=self.request.auth.openid,
-                                             goods_code=str(goods_detail.goods_code),
-                                             goods_desc=goods_detail.goods_desc,
-                                             dn_stock=int(dn_detail_list[i].goods_qty))
-                goods_qty_change = stocklist.objects.filter(openid=self.request.auth.openid,
-                                                            goods_code=str(
-                                                                dn_detail_list[i].goods_code)).first()
-                goods_bin_stock_list = stockbin.objects.filter(openid=self.request.auth.openid,
-                                                               goods_code=str(dn_detail_list[i].goods_code),
-                                                               bin_property="Normal", goods_qty__gt=0).order_by('id')
-                can_pick_qty = goods_qty_change.onhand_stock - \
-                               goods_qty_change.inspect_stock - \
-                               goods_qty_change.hold_stock - \
-                               goods_qty_change.damage_stock - \
-                               goods_qty_change.pick_stock
-                if can_pick_qty > 0:
-                    if dn_detail_list[i].goods_qty > can_pick_qty:
-                        if qs[v].back_order_label is False:
-                            dn_pick_qty = dn_detail_list[i].pick_qty
-                            for j in range(len(goods_bin_stock_list)):
-                                bin_can_pick_qty = goods_bin_stock_list[j].goods_qty - \
-                                                   goods_bin_stock_list[j].pick_qty
-                                if bin_can_pick_qty > 0:
-                                    goods_bin_stock_list[j].pick_qty = goods_bin_stock_list[
-                                                                           j].pick_qty + bin_can_pick_qty
-                                    goods_qty_change.ordered_stock = goods_qty_change.ordered_stock - bin_can_pick_qty
-                                    goods_qty_change.pick_stock = goods_qty_change.pick_stock + bin_can_pick_qty
-                                    picking_list.append(PickingListModel(openid=self.request.auth.openid,
-                                                                         dn_code=dn_detail_list[i].dn_code,
-                                                                         bin_name=goods_bin_stock_list[j].bin_name,
-                                                                         goods_code=goods_bin_stock_list[
-                                                                             j].goods_code,
-                                                                         pick_qty=bin_can_pick_qty,
-                                                                         creater=str(staff_name),
-                                                                         t_code=goods_bin_stock_list[j].t_code))
-                                    picking_list_label = 1
-                                    dn_pick_qty = dn_pick_qty + bin_can_pick_qty
-                                    goods_qty_change.save()
-                                    goods_bin_stock_list[j].save()
-                                elif bin_can_pick_qty == 0:
-                                    continue
-                                else:
-                                    continue
-                            dn_detail_list[i].pick_qty = dn_pick_qty
-                            dn_back_order_qty = dn_detail_list[i].goods_qty - \
-                                                dn_detail_list[i].pick_qty
-                            goods_qty_change.back_order_stock = dn_detail_list[i].goods_qty - can_pick_qty
-                            dn_detail_list[i].goods_qty = dn_pick_qty
-                            dn_detail_list[i].dn_status = 3
-                            back_order_goods_volume = round(goods_detail.unit_volume * dn_back_order_qty, 4)
-                            back_order_goods_weight = round(
-                                (goods_detail.goods_weight * dn_back_order_qty) / 1000, 4)
-                            back_order_goods_cost = round(goods_detail.goods_price * dn_back_order_qty, 2)
-                            back_order_list.append(DnDetailModel(dn_code=back_order_dn_code,
-                                                                 dn_status=2,
-                                                                 customer=qs[v].customer,
-                                                                 goods_code=dn_detail_list[i].goods_code,
-                                                                 goods_desc=dn_detail_list[i].goods_desc,
-                                                                 goods_qty=dn_back_order_qty,
-                                                                 goods_weight=back_order_goods_weight,
-                                                                 goods_volume=back_order_goods_volume,
-                                                                 goods_cost=back_order_goods_cost,
-                                                                 creater=str(staff_name),
-                                                                 back_order_label=True,
-                                                                 openid=self.request.auth.openid,
-                                                                 create_time=dn_detail_list[i].create_time))
-                            back_order_list_label = 1
-                            total_weight = total_weight - back_order_goods_weight
-                            total_volume = total_volume - back_order_goods_volume
-                            total_cost = total_cost - back_order_goods_cost
-                            dn_detail_list[i].goods_weight = dn_detail_list[i].goods_weight - \
-                                                             back_order_goods_weight
-                            dn_detail_list[i].goods_volume = dn_detail_list[i].goods_volume - \
-                                                             back_order_goods_volume
-                            dn_detail_list[i].goods_cost = dn_detail_list[i].goods_cost - \
-                                                           back_order_goods_cost
-                            back_order_goods_weight_list.append(back_order_goods_weight)
-                            back_order_goods_volume_list.append(back_order_goods_volume)
-                            back_order_goods_cost_list.append(back_order_goods_cost)
-                            goods_qty_change.save()
-                            dn_detail_list[i].save()
-                        else:
-                            dn_pick_qty = dn_detail_list[i].pick_qty
-                            for j in range(len(goods_bin_stock_list)):
-                                bin_can_pick_qty = goods_bin_stock_list[j].goods_qty - \
-                                                   goods_bin_stock_list[j].pick_qty
-                                if bin_can_pick_qty > 0:
-                                    goods_bin_stock_list[j].pick_qty = goods_bin_stock_list[
-                                                                           j].pick_qty + bin_can_pick_qty
-                                    goods_qty_change.ordered_stock = goods_qty_change.ordered_stock - bin_can_pick_qty
-                                    goods_qty_change.can_order_stock = goods_qty_change.can_order_stock - bin_can_pick_qty
-                                    goods_qty_change.back_order_stock = goods_qty_change.back_order_stock - bin_can_pick_qty
-                                    goods_qty_change.pick_stock = goods_qty_change.pick_stock + bin_can_pick_qty
-                                    picking_list.append(PickingListModel(openid=self.request.auth.openid,
-                                                                         dn_code=dn_detail_list[i].dn_code,
-                                                                         bin_name=goods_bin_stock_list[j].bin_name,
-                                                                         goods_code=goods_bin_stock_list[
-                                                                             j].goods_code,
-                                                                         pick_qty=bin_can_pick_qty,
-                                                                         creater=str(staff_name),
-                                                                         t_code=goods_bin_stock_list[j].t_code))
-                                    picking_list_label = 1
-                                    dn_pick_qty = dn_pick_qty + bin_can_pick_qty
-                                    goods_qty_change.save()
-                                    goods_bin_stock_list[j].save()
-                                elif bin_can_pick_qty == 0:
-                                    continue
-                                else:
-                                    continue
-                            dn_detail_list[i].pick_qty = dn_pick_qty
-                            dn_back_order_qty = dn_detail_list[i].goods_qty - \
-                                                dn_detail_list[i].pick_qty
-                            dn_detail_list[i].goods_qty = dn_pick_qty
-                            dn_detail_list[i].dn_status = 3
-                            back_order_goods_volume = round(goods_detail.unit_volume * dn_back_order_qty, 4)
-                            back_order_goods_weight = round(
-                                (goods_detail.goods_weight * dn_back_order_qty) / 1000, 4)
-                            back_order_goods_cost = round(goods_detail.goods_price * dn_back_order_qty, 2)
-                            back_order_list.append(DnDetailModel(dn_code=back_order_dn_code,
-                                                                 dn_status=2,
-                                                                 customer=qs[v].customer,
-                                                                 goods_code=dn_detail_list[i].goods_code,
-                                                                 goods_desc=dn_detail_list[i].goods_desc,
-                                                                 goods_qty=dn_back_order_qty,
-                                                                 goods_weight=back_order_goods_weight,
-                                                                 goods_volume=back_order_goods_volume,
-                                                                 goods_cost=back_order_goods_cost,
-                                                                 creater=str(staff_name),
-                                                                 back_order_label=True,
-                                                                 openid=self.request.auth.openid,
-                                                                 create_time=dn_detail_list[i].create_time))
-                            back_order_list_label = 1
-                            total_weight = total_weight - back_order_goods_weight
-                            total_volume = total_volume - back_order_goods_volume
-                            total_cost = total_cost - back_order_goods_cost
-                            dn_detail_list[i].goods_weight = dn_detail_list[i].goods_weight - \
-                                                             back_order_goods_weight
-                            dn_detail_list[i].goods_volume = dn_detail_list[i].goods_volume - \
-                                                             back_order_goods_volume
-                            dn_detail_list[i].goods_cost = dn_detail_list[i].goods_cost - \
-                                                           back_order_goods_cost
-                            back_order_goods_weight_list.append(back_order_goods_weight)
-                            back_order_goods_volume_list.append(back_order_goods_volume)
-                            back_order_goods_cost_list.append(back_order_goods_cost)
-                            dn_detail_list[i].save()
-                    elif dn_detail_list[i].goods_qty == can_pick_qty:
-                        for j in range(len(goods_bin_stock_list)):
-                            bin_can_pick_qty = goods_bin_stock_list[j].goods_qty - goods_bin_stock_list[j].pick_qty
-                            if bin_can_pick_qty > 0:
-                                dn_need_pick_qty = dn_detail_list[i].goods_qty - dn_detail_list[i].pick_qty
-                                if dn_need_pick_qty > bin_can_pick_qty:
-                                    goods_bin_stock_list[j].pick_qty = goods_bin_stock_list[
-                                                                           j].pick_qty + bin_can_pick_qty
-                                    if qs[v].back_order_label is True:
-                                        goods_qty_change.can_order_stock = goods_qty_change.can_order_stock - bin_can_pick_qty
-                                        goods_qty_change.back_order_stock = goods_qty_change.back_order_stock - bin_can_pick_qty
-                                    goods_qty_change.ordered_stock = goods_qty_change.ordered_stock - bin_can_pick_qty
-                                    goods_qty_change.pick_stock = goods_qty_change.pick_stock + bin_can_pick_qty
-                                    picking_list.append(PickingListModel(openid=self.request.auth.openid,
-                                                                         dn_code=dn_detail_list[i].dn_code,
-                                                                         bin_name=goods_bin_stock_list[j].bin_name,
-                                                                         goods_code=goods_bin_stock_list[j].goods_code,
-                                                                         pick_qty=bin_can_pick_qty,
-                                                                         creater=str(staff_name),
-                                                                         t_code=goods_bin_stock_list[j].t_code))
-                                    picking_list_label = 1
-                                    dn_detail_list[i].pick_qty = dn_detail_list[i].pick_qty + bin_can_pick_qty
-                                    goods_bin_stock_list[j].save()
-                                    goods_qty_change.save()
-                                elif dn_need_pick_qty == bin_can_pick_qty:
-                                    goods_bin_stock_list[j].pick_qty = goods_bin_stock_list[
-                                                                           j].pick_qty + bin_can_pick_qty
-                                    if qs[v].back_order_label is True:
-                                        goods_qty_change.can_order_stock = goods_qty_change.can_order_stock - bin_can_pick_qty
-                                        goods_qty_change.back_order_stock = goods_qty_change.back_order_stock - bin_can_pick_qty
-                                    goods_qty_change.ordered_stock = goods_qty_change.ordered_stock - bin_can_pick_qty
-                                    goods_qty_change.pick_stock = goods_qty_change.pick_stock + bin_can_pick_qty
-                                    picking_list.append(PickingListModel(openid=self.request.auth.openid,
-                                                                         dn_code=dn_detail_list[i].dn_code,
-                                                                         bin_name=goods_bin_stock_list[j].bin_name,
-                                                                         goods_code=goods_bin_stock_list[j].goods_code,
-                                                                         pick_qty=bin_can_pick_qty,
-                                                                         creater=str(staff_name),
-                                                                         t_code=goods_bin_stock_list[j].t_code))
-                                    picking_list_label = 1
-                                    dn_detail_list[i].pick_qty = dn_detail_list[i].pick_qty + bin_can_pick_qty
-                                    dn_detail_list[i].dn_status = 3
-                                    dn_detail_list[i].save()
-                                    goods_bin_stock_list[j].save()
-                                    goods_qty_change.save()
-                                    break
-                                else:
-                                    break
-                            elif bin_can_pick_qty == 0:
-                                continue
-                            else:
-                                continue
-                    elif dn_detail_list[i].goods_qty < can_pick_qty:
+        release_result = [self.release_order(order, staff_name) for order in qs]
+        return Response({"detail": "success", "release_result": release_result}, status=200)
+
+    def update(self, request, pk):
+        qs = self.get_object()
+        if qs.dn_status == 2:
+            staff_name = staff.objects.filter(openid=self.request.auth.openid,
+                                              id=self.request.META.get('HTTP_OPERATOR')).first().staff_name
+            return Response({"detail": "success", "release_result": [self.release_order(qs, staff_name)]}, status=200)
+        else:
+            raise APIException({"detail": "This Order Does Not in Release Status"})
+
+    def release_order(self, qs, staff_name):
+        """
+        给一张发货单分配库位，返回分配结果。批量（create）和单张（update）共用。
+        result: all 全部分配 / partial 部分分配 / none_to_backorder 整单转欠货 / none 欠货单仍然无货
+        """
+        dn_detail_list = DnDetailModel.objects.filter(openid=self.request.auth.openid,
+                                                      dn_code=qs.dn_code,
+                                                      dn_status=2, is_delete=False)
+        picking_list = []
+        picking_list_label = 0
+        back_order_list = []
+        back_order_list_label = 0
+        waiting_list = []
+        release_lines = []
+        back_order_goods_weight_list = []
+        back_order_goods_volume_list = []
+        back_order_goods_cost_list = []
+        back_order_dn_code = next_order_code(DnListModel, 'dn_code', 'DN', self.request.auth.openid)
+        bar_code = Md5.md5(back_order_dn_code)
+        total_weight = qs.total_weight
+        total_volume = qs.total_volume
+        total_cost = qs.total_cost
+        for i in range(len(dn_detail_list)):
+            goods_detail = goods.objects.filter(openid=self.request.auth.openid,
+                                                goods_code=str(dn_detail_list[i].goods_code),
+                                                is_delete=False).first()
+            if stocklist.objects.filter(openid=self.request.auth.openid,
+                                        goods_code=str(dn_detail_list[i].goods_code)).exists():
+                pass
+            else:
+                stocklist.objects.create(openid=self.request.auth.openid,
+                                         goods_code=str(goods_detail.goods_code),
+                                         goods_desc=goods_detail.goods_desc,
+                                         ordered_stock=int(dn_detail_list[i].goods_qty),
+                                         can_order_stock=0 - int(dn_detail_list[i].goods_qty))
+            goods_qty_change = stocklist.objects.filter(openid=self.request.auth.openid,
+                                                        goods_code=str(
+                                                            dn_detail_list[i].goods_code)).first()
+            goods_bin_stock_list = stockbin.objects.filter(openid=self.request.auth.openid,
+                                                           goods_code=str(dn_detail_list[i].goods_code),
+                                                           bin_property="Normal", goods_qty__gt=0).order_by('create_time', 'id')
+            release_lines.append({
+                "goods_code": dn_detail_list[i].goods_code,
+                "need_qty": dn_detail_list[i].goods_qty
+            })
+            can_pick_qty = goods_qty_change.onhand_stock - \
+                           goods_qty_change.inspect_stock - \
+                           goods_qty_change.hold_stock - \
+                           goods_qty_change.damage_stock - \
+                           goods_qty_change.pick_stock
+            if can_pick_qty > 0:
+                if dn_detail_list[i].goods_qty > can_pick_qty:
+                    if qs.back_order_label is False:
+                        dn_pick_qty = dn_detail_list[i].pick_qty
                         for j in range(len(goods_bin_stock_list)):
                             bin_can_pick_qty = goods_bin_stock_list[j].goods_qty - \
                                                goods_bin_stock_list[j].pick_qty
                             if bin_can_pick_qty > 0:
-                                dn_need_pick_qty = dn_detail_list[i].goods_qty - \
-                                                   dn_detail_list[i].pick_qty
-                                if dn_need_pick_qty > bin_can_pick_qty:
-                                    goods_bin_stock_list[j].pick_qty = goods_bin_stock_list[j].pick_qty + \
-                                                                       bin_can_pick_qty
-                                    if qs[v].back_order_label is True:
-                                        goods_qty_change.can_order_stock = goods_qty_change.can_order_stock - bin_can_pick_qty
-                                        goods_qty_change.back_order_stock = goods_qty_change.back_order_stock - bin_can_pick_qty
-                                    goods_qty_change.ordered_stock = goods_qty_change.ordered_stock - \
-                                                                     bin_can_pick_qty
-                                    goods_qty_change.pick_stock = goods_qty_change.pick_stock + \
-                                                                  bin_can_pick_qty
-                                    picking_list.append(PickingListModel(openid=self.request.auth.openid,
-                                                                         dn_code=dn_detail_list[i].dn_code,
-                                                                         bin_name=goods_bin_stock_list[j].bin_name,
-                                                                         goods_code=goods_bin_stock_list[j].goods_code,
-                                                                         pick_qty=bin_can_pick_qty,
-                                                                         creater=str(staff_name),
-                                                                         t_code=goods_bin_stock_list[j].t_code))
-                                    picking_list_label = 1
-                                    dn_detail_list[i].pick_qty = dn_detail_list[i].pick_qty + \
-                                                                 bin_can_pick_qty
-                                    dn_detail_list[i].save()
-                                    goods_bin_stock_list[j].save()
-                                    goods_qty_change.save()
-                                elif dn_need_pick_qty == bin_can_pick_qty:
-                                    goods_bin_stock_list[j].pick_qty = goods_bin_stock_list[
-                                                                           j].pick_qty + bin_can_pick_qty
-                                    if qs[v].back_order_label is True:
-                                        goods_qty_change.can_order_stock = goods_qty_change.can_order_stock - bin_can_pick_qty
-                                        goods_qty_change.back_order_stock = goods_qty_change.back_order_stock - bin_can_pick_qty
-                                    goods_qty_change.ordered_stock = goods_qty_change.ordered_stock - bin_can_pick_qty
-                                    goods_qty_change.pick_stock = goods_qty_change.pick_stock + bin_can_pick_qty
-                                    picking_list.append(PickingListModel(openid=self.request.auth.openid,
-                                                                         dn_code=dn_detail_list[i].dn_code,
-                                                                         bin_name=goods_bin_stock_list[j].bin_name,
-                                                                         goods_code=goods_bin_stock_list[j].goods_code,
-                                                                         pick_qty=bin_can_pick_qty,
-                                                                         creater=str(staff_name),
-                                                                         t_code=goods_bin_stock_list[j].t_code))
-                                    picking_list_label = 1
-                                    dn_detail_list[i].pick_qty = dn_detail_list[i].pick_qty + bin_can_pick_qty
-                                    dn_detail_list[i].dn_status = 3
-                                    dn_detail_list[i].save()
-                                    goods_bin_stock_list[j].save()
-                                    goods_qty_change.save()
-                                    break
-                                elif dn_need_pick_qty < bin_can_pick_qty:
-                                    goods_bin_stock_list[j].pick_qty = goods_bin_stock_list[j].pick_qty + \
-                                                                       dn_need_pick_qty
-                                    if qs[v].back_order_label is True:
-                                        goods_qty_change.can_order_stock = goods_qty_change.can_order_stock - dn_need_pick_qty
-                                        goods_qty_change.back_order_stock = goods_qty_change.back_order_stock - dn_need_pick_qty
-                                    goods_qty_change.ordered_stock = goods_qty_change.ordered_stock - \
-                                                                     dn_need_pick_qty
-                                    goods_qty_change.pick_stock = goods_qty_change.pick_stock + \
-                                                                  dn_need_pick_qty
-                                    picking_list.append(PickingListModel(openid=self.request.auth.openid,
-                                                                         dn_code=dn_detail_list[i].dn_code,
-                                                                         bin_name=goods_bin_stock_list[j].bin_name,
-                                                                         goods_code=goods_bin_stock_list[j].goods_code,
-                                                                         pick_qty=dn_need_pick_qty,
-                                                                         creater=str(staff_name),
-                                                                         t_code=goods_bin_stock_list[j].t_code))
-                                    picking_list_label = 1
-                                    dn_detail_list[i].pick_qty = dn_detail_list[i].pick_qty + dn_need_pick_qty
-                                    dn_detail_list[i].dn_status = 3
-                                    dn_detail_list[i].save()
-                                    goods_bin_stock_list[j].save()
-                                    goods_qty_change.save()
-                                    break
-                                else:
-                                    break
+                                goods_bin_stock_list[j].pick_qty = goods_bin_stock_list[
+                                                                       j].pick_qty + bin_can_pick_qty
+                                goods_qty_change.ordered_stock = goods_qty_change.ordered_stock - bin_can_pick_qty
+                                goods_qty_change.pick_stock = goods_qty_change.pick_stock + bin_can_pick_qty
+                                picking_list.append(PickingListModel(openid=self.request.auth.openid,
+                                                                     dn_code=dn_detail_list[i].dn_code,
+                                                                     bin_name=goods_bin_stock_list[j].bin_name,
+                                                                     goods_code=goods_bin_stock_list[
+                                                                         j].goods_code,
+                                                                     pick_qty=bin_can_pick_qty,
+                                                                     creater=str(staff_name),
+                                                                     t_code=goods_bin_stock_list[j].t_code))
+                                picking_list_label = 1
+                                dn_pick_qty = dn_pick_qty + bin_can_pick_qty
+                                goods_qty_change.save()
+                                goods_bin_stock_list[j].save()
                             elif bin_can_pick_qty == 0:
                                 continue
                             else:
                                 continue
-                elif can_pick_qty == 0:
-                    if qs[v].back_order_label is False:
-                        goods_qty_change.back_order_stock = goods_qty_change.back_order_stock + dn_detail_list[
-                            i].goods_qty
-                        back_order_goods_volume = round(goods_detail.unit_volume * dn_detail_list[i].goods_qty, 4)
+                        dn_detail_list[i].pick_qty = dn_pick_qty
+                        dn_back_order_qty = dn_detail_list[i].goods_qty - \
+                                           dn_detail_list[i].pick_qty
+                        goods_qty_change.back_order_stock = goods_qty_change.back_order_stock + dn_back_order_qty
+                        dn_detail_list[i].goods_qty = dn_pick_qty
+                        dn_detail_list[i].dn_status = 3
+                        back_order_goods_volume = round(goods_detail.unit_volume * dn_back_order_qty, 4)
                         back_order_goods_weight = round(
-                            (goods_detail.goods_weight * dn_detail_list[i].goods_qty) / 1000, 4)
-                        back_order_goods_cost = round(goods_detail.goods_price * dn_detail_list[i].goods_qty, 2)
+                            (goods_detail.goods_weight * dn_back_order_qty) / 1000, 4)
+                        back_order_goods_cost = round(goods_detail.goods_price * dn_back_order_qty, 2)
                         back_order_list.append(DnDetailModel(dn_code=back_order_dn_code,
                                                              dn_status=2,
-                                                             customer=qs[v].customer,
+                                                             customer=qs.customer,
                                                              goods_code=dn_detail_list[i].goods_code,
                                                              goods_desc=dn_detail_list[i].goods_desc,
-                                                             goods_qty=dn_detail_list[i].goods_qty,
+                                                             goods_qty=dn_back_order_qty,
                                                              goods_weight=back_order_goods_weight,
                                                              goods_volume=back_order_goods_volume,
                                                              goods_cost=back_order_goods_cost,
@@ -958,562 +735,380 @@ class DnOrderReleaseViewSet(viewsets.ModelViewSet):
                         total_weight = total_weight - back_order_goods_weight
                         total_volume = total_volume - back_order_goods_volume
                         total_cost = total_cost - back_order_goods_cost
+                        dn_detail_list[i].goods_weight = dn_detail_list[i].goods_weight - \
+                                                         back_order_goods_weight
+                        dn_detail_list[i].goods_volume = dn_detail_list[i].goods_volume - \
+                                                         back_order_goods_volume
+                        dn_detail_list[i].goods_cost = dn_detail_list[i].goods_cost - \
+                                                         back_order_goods_cost
                         back_order_goods_weight_list.append(back_order_goods_weight)
                         back_order_goods_volume_list.append(back_order_goods_volume)
                         back_order_goods_cost_list.append(back_order_goods_cost)
-                        dn_detail_list[i].is_delete = True
-                        dn_detail_list[i].save()
                         goods_qty_change.save()
+                        dn_detail_list[i].save()
                     else:
-                        continue
-                else:
-                    continue
-            if picking_list_label == 1:
-                if back_order_list_label == 1:
-                    back_order_total_volume = sumOfList(back_order_goods_volume_list,
-                                                        len(back_order_goods_volume_list))
-                    back_order_total_weight = sumOfList(back_order_goods_weight_list,
-                                                        len(back_order_goods_weight_list))
-                    back_order_total_cost = sumOfList(back_order_goods_cost_list,
-                                                      len(back_order_goods_cost_list))
-                    customer_city = customer.objects.filter(openid=self.request.auth.openid,
-                                                            customer_name=str(qs[v].customer),
-                                                            is_delete=False).first().customer_city
-                    warehouse_city = warehouse.objects.filter(
-                        openid=self.request.auth.openid).first().warehouse_city
-                    transportation_fee = transportation.objects.filter(
-                        Q(openid=self.request.auth.openid, send_city__icontains=warehouse_city,
-                          receiver_city__icontains=customer_city,
-                          is_delete=False) | Q(openid='init_data', send_city__icontains=warehouse_city,
-                                               receiver_city__icontains=customer_city,
-                                               is_delete=False))
-                    transportation_res = {
-                        "detail": []
-                    }
-                    transportation_back_order_res = {
-                        "detail": []
-                    }
-                    if len(transportation_fee) >= 1:
-                        transportation_list = []
-                        transportation_back_order_list = []
-                        for k in range(len(transportation_fee)):
-                            transportation_cost = transportation_calculate(total_weight,
-                                                                           total_volume,
-                                                                           transportation_fee[k].weight_fee,
-                                                                           transportation_fee[k].volume_fee,
-                                                                           transportation_fee[k].min_payment)
-                            transportation_back_order_cost = transportation_calculate(back_order_total_weight,
-                                                                                      back_order_total_volume,
-                                                                                      transportation_fee[k].weight_fee,
-                                                                                      transportation_fee[k].volume_fee,
-                                                                                      transportation_fee[k].min_payment)
-                            transportation_detail = {
-                                "transportation_supplier": transportation_fee[k].transportation_supplier,
-                                "transportation_cost": transportation_cost
-                            }
-                            transportation_back_order_detail = {
-                                "transportation_supplier": transportation_fee[k].transportation_supplier,
-                                "transportation_cost": transportation_back_order_cost
-                            }
-                            transportation_list.append(transportation_detail)
-                            transportation_back_order_list.append(transportation_back_order_detail)
-                        transportation_res['detail'] = transportation_list
-                        transportation_back_order_res['detail'] = transportation_back_order_list
-                    DnListModel.objects.create(openid=self.request.auth.openid,
-                                               dn_code=back_order_dn_code,
-                                               dn_status=2,
-                                               total_weight=back_order_total_weight,
-                                               total_volume=back_order_total_volume,
-                                               total_cost=back_order_total_cost,
-                                               customer=qs[v].customer,
-                                               creater=str(staff_name),
-                                               bar_code=bar_code,
-                                               back_order_label=True,
-                                               transportation_fee=transportation_back_order_res,
-                                               create_time=qs[v].create_time)
-                    scanner.objects.create(openid=self.request.auth.openid, mode="DN", code=back_order_dn_code,
-                                           bar_code=bar_code)
-                    PickingListModel.objects.bulk_create(picking_list, batch_size=100)
-                    DnDetailModel.objects.bulk_create(back_order_list, batch_size=100)
-                    qs[v].total_weight = total_weight
-                    qs[v].total_volume = total_volume
-                    qs[v].total_cost = total_cost
-                    qs[v].transportation_fee = transportation_res
-                    qs[v].dn_status = 3
-                    qs[v].save()
-                elif back_order_list_label == 0:
-                    PickingListModel.objects.bulk_create(picking_list, batch_size=100)
-                    qs[v].dn_status = 3
-                    qs[v].save()
-            elif picking_list_label == 0:
-                if back_order_list_label == 1:
-                    DnDetailModel.objects.bulk_create(back_order_list, batch_size=100)
-                    DnListModel.objects.create(openid=self.request.auth.openid,
-                                               dn_code=back_order_dn_code,
-                                               dn_status=2,
-                                               total_weight=qs[v].total_weight,
-                                               total_volume=qs[v].total_volume,
-                                               total_cost=qs[v].total_cost,
-                                               customer=qs[v].customer,
-                                               creater=str(staff_name),
-                                               bar_code=bar_code,
-                                               back_order_label=True,
-                                               transportation_fee=qs[v].transportation_fee,
-                                               create_time=qs[v].create_time)
-                    scanner.objects.create(openid=self.request.auth.openid, mode="DN", code=back_order_dn_code,
-                                           bar_code=bar_code)
-                    qs[v].is_delete = True
-                    qs[v].dn_status = 3
-                    qs[v].save()
-            else:
-                continue
-        return Response({"detail": "success"}, status=200)
-
-    def update(self, request, pk):
-        qs = self.get_object()
-        if qs.openid != self.request.auth.openid:
-            raise APIException({"detail": "Cannot Release Order Data Which Not Yours"})
-        else:
-            if qs.dn_status == 2:
-                staff_name = staff.objects.filter(openid=self.request.auth.openid,
-                                                  id=self.request.META.get('HTTP_OPERATOR')).first().staff_name
-                dn_detail_list = DnDetailModel.objects.filter(openid=self.request.auth.openid,
-                                                              dn_code=qs.dn_code,
-                                                              dn_status=2, is_delete=False)
-                picking_list = []
-                picking_list_label = 0
-                back_order_list = []
-                back_order_list_label = 0
-                back_order_goods_weight_list = []
-                back_order_goods_volume_list = []
-                back_order_goods_cost_list = []
-                back_order_base_code = DnListModel.objects.filter(openid=self.request.auth.openid, is_delete=False).order_by('-id').first().dn_code
-                dn_last_code = re.findall(r'\d+', str(back_order_base_code), re.IGNORECASE)
-                back_order_dn_code = 'DN' + str(int(dn_last_code[0]) + 1).zfill(8)
-                bar_code = Md5.md5(back_order_dn_code)
-                total_weight = qs.total_weight
-                total_volume = qs.total_volume
-                total_cost = qs.total_cost
-                for i in range(len(dn_detail_list)):
-                    goods_detail = goods.objects.filter(openid=self.request.auth.openid,
-                                                        goods_code=str(dn_detail_list[i].goods_code),
-                                                        is_delete=False).first()
-                    if stocklist.objects.filter(openid=self.request.auth.openid,
-                                                goods_code=str(dn_detail_list[i].goods_code)).exists():
-                        pass
-                    else:
-                        stocklist.objects.create(openid=self.request.auth.openid,
-                                                 goods_code=str(goods_detail.goods_code),
-                                                 goods_desc=goods_detail.goods_desc,
-                                                 dn_stock=int(dn_detail_list[i].goods_qty))
-                    goods_qty_change = stocklist.objects.filter(openid=self.request.auth.openid,
-                                                                goods_code=str(
-                                                                    dn_detail_list[i].goods_code)).first()
-                    goods_bin_stock_list = stockbin.objects.filter(openid=self.request.auth.openid,
-                                                                   goods_code=str(dn_detail_list[i].goods_code),
-                                                                   bin_property="Normal", goods_qty__gt=0).order_by('id')
-                    can_pick_qty = goods_qty_change.onhand_stock - \
-                                   goods_qty_change.inspect_stock - \
-                                   goods_qty_change.hold_stock - \
-                                   goods_qty_change.damage_stock - \
-                                   goods_qty_change.pick_stock
-                    if can_pick_qty > 0:
-                        if dn_detail_list[i].goods_qty > can_pick_qty:
-                            if qs.back_order_label is False:
-                                dn_pick_qty = dn_detail_list[i].pick_qty
-                                for j in range(len(goods_bin_stock_list)):
-                                    bin_can_pick_qty = goods_bin_stock_list[j].goods_qty - \
-                                                       goods_bin_stock_list[j].pick_qty
-                                    if bin_can_pick_qty > 0:
-                                        goods_bin_stock_list[j].pick_qty = goods_bin_stock_list[
-                                                                               j].pick_qty + bin_can_pick_qty
-                                        goods_qty_change.ordered_stock = goods_qty_change.ordered_stock - bin_can_pick_qty
-                                        goods_qty_change.pick_stock = goods_qty_change.pick_stock + bin_can_pick_qty
-                                        picking_list.append(PickingListModel(openid=self.request.auth.openid,
-                                                                             dn_code=dn_detail_list[i].dn_code,
-                                                                             bin_name=goods_bin_stock_list[j].bin_name,
-                                                                             goods_code=goods_bin_stock_list[
-                                                                                 j].goods_code,
-                                                                             pick_qty=bin_can_pick_qty,
-                                                                             creater=str(staff_name),
-                                                                             t_code=goods_bin_stock_list[j].t_code))
-                                        picking_list_label = 1
-                                        dn_pick_qty = dn_pick_qty + bin_can_pick_qty
-                                        goods_qty_change.save()
-                                        goods_bin_stock_list[j].save()
-                                    elif bin_can_pick_qty == 0:
-                                        continue
-                                    else:
-                                        continue
-                                dn_detail_list[i].pick_qty = dn_pick_qty
-                                dn_back_order_qty = dn_detail_list[i].goods_qty - \
-                                                   dn_detail_list[i].pick_qty
-                                goods_qty_change.back_order_stock = dn_detail_list[i].goods_qty - can_pick_qty
-                                dn_detail_list[i].goods_qty = dn_pick_qty
-                                dn_detail_list[i].dn_status = 3
-                                back_order_goods_volume = round(goods_detail.unit_volume * dn_back_order_qty, 4)
-                                back_order_goods_weight = round(
-                                    (goods_detail.goods_weight * dn_back_order_qty) / 1000, 4)
-                                back_order_goods_cost = round(goods_detail.goods_price * dn_back_order_qty, 2)
-                                back_order_list.append(DnDetailModel(dn_code=back_order_dn_code,
-                                                                     dn_status=2,
-                                                                     customer=qs.customer,
-                                                                     goods_code=dn_detail_list[i].goods_code,
-                                                                     goods_desc=dn_detail_list[i].goods_desc,
-                                                                     goods_qty=dn_back_order_qty,
-                                                                     goods_weight=back_order_goods_weight,
-                                                                     goods_volume=back_order_goods_volume,
-                                                                     goods_cost=back_order_goods_cost,
+                        dn_pick_qty = dn_detail_list[i].pick_qty
+                        for j in range(len(goods_bin_stock_list)):
+                            bin_can_pick_qty = goods_bin_stock_list[j].goods_qty - \
+                                               goods_bin_stock_list[j].pick_qty
+                            if bin_can_pick_qty > 0:
+                                goods_bin_stock_list[j].pick_qty = goods_bin_stock_list[
+                                                                       j].pick_qty + bin_can_pick_qty
+                                goods_qty_change.ordered_stock = goods_qty_change.ordered_stock - bin_can_pick_qty
+                                goods_qty_change.back_order_stock = goods_qty_change.back_order_stock - bin_can_pick_qty
+                                goods_qty_change.pick_stock = goods_qty_change.pick_stock + bin_can_pick_qty
+                                picking_list.append(PickingListModel(openid=self.request.auth.openid,
+                                                                     dn_code=dn_detail_list[i].dn_code,
+                                                                     bin_name=goods_bin_stock_list[j].bin_name,
+                                                                     goods_code=goods_bin_stock_list[
+                                                                         j].goods_code,
+                                                                     pick_qty=bin_can_pick_qty,
                                                                      creater=str(staff_name),
-                                                                     back_order_label=True,
-                                                                     openid=self.request.auth.openid,
-                                                                     create_time=dn_detail_list[i].create_time))
-                                back_order_list_label = 1
-                                total_weight = total_weight - back_order_goods_weight
-                                total_volume = total_volume - back_order_goods_volume
-                                total_cost = total_cost - back_order_goods_cost
-                                dn_detail_list[i].goods_weight = dn_detail_list[i].goods_weight - \
-                                                                 back_order_goods_weight
-                                dn_detail_list[i].goods_volume = dn_detail_list[i].goods_volume - \
-                                                                 back_order_goods_volume
-                                dn_detail_list[i].goods_cost = dn_detail_list[i].goods_cost - \
-                                                                 back_order_goods_cost
-                                back_order_goods_weight_list.append(back_order_goods_weight)
-                                back_order_goods_volume_list.append(back_order_goods_volume)
-                                back_order_goods_cost_list.append(back_order_goods_cost)
+                                                                     t_code=goods_bin_stock_list[j].t_code))
+                                picking_list_label = 1
+                                dn_pick_qty = dn_pick_qty + bin_can_pick_qty
                                 goods_qty_change.save()
-                                dn_detail_list[i].save()
+                                goods_bin_stock_list[j].save()
+                            elif bin_can_pick_qty == 0:
+                                continue
                             else:
-                                dn_pick_qty = dn_detail_list[i].pick_qty
-                                for j in range(len(goods_bin_stock_list)):
-                                    bin_can_pick_qty = goods_bin_stock_list[j].goods_qty - \
-                                                       goods_bin_stock_list[j].pick_qty
-                                    if bin_can_pick_qty > 0:
-                                        goods_bin_stock_list[j].pick_qty = goods_bin_stock_list[
-                                                                               j].pick_qty + bin_can_pick_qty
-                                        goods_qty_change.ordered_stock = goods_qty_change.ordered_stock - bin_can_pick_qty
-                                        goods_qty_change.can_order_stock = goods_qty_change.can_order_stock - bin_can_pick_qty
-                                        goods_qty_change.back_order_stock = goods_qty_change.back_order_stock - bin_can_pick_qty
-                                        goods_qty_change.pick_stock = goods_qty_change.pick_stock + bin_can_pick_qty
-                                        picking_list.append(PickingListModel(openid=self.request.auth.openid,
-                                                                             dn_code=dn_detail_list[i].dn_code,
-                                                                             bin_name=goods_bin_stock_list[j].bin_name,
-                                                                             goods_code=goods_bin_stock_list[
-                                                                                 j].goods_code,
-                                                                             pick_qty=bin_can_pick_qty,
-                                                                             creater=str(staff_name),
-                                                                             t_code=goods_bin_stock_list[j].t_code))
-                                        picking_list_label = 1
-                                        dn_pick_qty = dn_pick_qty + bin_can_pick_qty
-                                        goods_qty_change.save()
-                                        goods_bin_stock_list[j].save()
-                                    elif bin_can_pick_qty == 0:
-                                        continue
-                                    else:
-                                        continue
-                                dn_detail_list[i].pick_qty = dn_pick_qty
-                                dn_back_order_qty = dn_detail_list[i].goods_qty - \
-                                                    dn_detail_list[i].pick_qty
-                                dn_detail_list[i].goods_qty = dn_pick_qty
-                                dn_detail_list[i].dn_status = 3
-                                back_order_goods_volume = round(goods_detail.unit_volume * dn_back_order_qty, 4)
-                                back_order_goods_weight = round(
-                                    (goods_detail.goods_weight * dn_back_order_qty) / 1000, 4)
-                                back_order_goods_cost = round(goods_detail.goods_price * dn_back_order_qty, 2)
-                                back_order_list.append(DnDetailModel(dn_code=back_order_dn_code,
-                                                                     dn_status=2,
-                                                                     customer=qs.customer,
-                                                                     goods_code=dn_detail_list[i].goods_code,
-                                                                     goods_desc=dn_detail_list[i].goods_desc,
-                                                                     goods_qty=dn_back_order_qty,
-                                                                     goods_weight=back_order_goods_weight,
-                                                                     goods_volume=back_order_goods_volume,
-                                                                     goods_cost=back_order_goods_cost,
+                                continue
+                        dn_detail_list[i].pick_qty = dn_pick_qty
+                        dn_back_order_qty = dn_detail_list[i].goods_qty - \
+                                            dn_detail_list[i].pick_qty
+                        dn_detail_list[i].goods_qty = dn_pick_qty
+                        dn_detail_list[i].dn_status = 3
+                        back_order_goods_volume = round(goods_detail.unit_volume * dn_back_order_qty, 4)
+                        back_order_goods_weight = round(
+                            (goods_detail.goods_weight * dn_back_order_qty) / 1000, 4)
+                        back_order_goods_cost = round(goods_detail.goods_price * dn_back_order_qty, 2)
+                        back_order_list.append(DnDetailModel(dn_code=back_order_dn_code,
+                                                             dn_status=2,
+                                                             customer=qs.customer,
+                                                             goods_code=dn_detail_list[i].goods_code,
+                                                             goods_desc=dn_detail_list[i].goods_desc,
+                                                             goods_qty=dn_back_order_qty,
+                                                             goods_weight=back_order_goods_weight,
+                                                             goods_volume=back_order_goods_volume,
+                                                             goods_cost=back_order_goods_cost,
+                                                             creater=str(staff_name),
+                                                             back_order_label=True,
+                                                             openid=self.request.auth.openid,
+                                                             create_time=dn_detail_list[i].create_time))
+                        back_order_list_label = 1
+                        total_weight = total_weight - back_order_goods_weight
+                        total_volume = total_volume - back_order_goods_volume
+                        total_cost = total_cost - back_order_goods_cost
+                        dn_detail_list[i].goods_weight = dn_detail_list[i].goods_weight - \
+                                                         back_order_goods_weight
+                        dn_detail_list[i].goods_volume = dn_detail_list[i].goods_volume - \
+                                                         back_order_goods_volume
+                        dn_detail_list[i].goods_cost = dn_detail_list[i].goods_cost - \
+                                                         back_order_goods_cost
+                        back_order_goods_weight_list.append(back_order_goods_weight)
+                        back_order_goods_volume_list.append(back_order_goods_volume)
+                        back_order_goods_cost_list.append(back_order_goods_cost)
+                        dn_detail_list[i].save()
+                elif dn_detail_list[i].goods_qty == can_pick_qty:
+                    for j in range(len(goods_bin_stock_list)):
+                        bin_can_pick_qty = goods_bin_stock_list[j].goods_qty - goods_bin_stock_list[j].pick_qty
+                        if bin_can_pick_qty > 0:
+                            dn_need_pick_qty = dn_detail_list[i].goods_qty - dn_detail_list[i].pick_qty
+                            if dn_need_pick_qty > bin_can_pick_qty:
+                                goods_bin_stock_list[j].pick_qty = goods_bin_stock_list[
+                                                                       j].pick_qty + bin_can_pick_qty
+                                if qs.back_order_label is True:
+                                    goods_qty_change.back_order_stock = goods_qty_change.back_order_stock - bin_can_pick_qty
+                                goods_qty_change.ordered_stock = goods_qty_change.ordered_stock - bin_can_pick_qty
+                                goods_qty_change.pick_stock = goods_qty_change.pick_stock + bin_can_pick_qty
+                                picking_list.append(PickingListModel(openid=self.request.auth.openid,
+                                                                     dn_code=dn_detail_list[i].dn_code,
+                                                                     bin_name=goods_bin_stock_list[j].bin_name,
+                                                                     goods_code=goods_bin_stock_list[j].goods_code,
+                                                                     pick_qty=bin_can_pick_qty,
                                                                      creater=str(staff_name),
-                                                                     back_order_label=True,
-                                                                     openid=self.request.auth.openid,
-                                                                     create_time=dn_detail_list[i].create_time))
-                                back_order_list_label = 1
-                                total_weight = total_weight - back_order_goods_weight
-                                total_volume = total_volume - back_order_goods_volume
-                                total_cost = total_cost - back_order_goods_cost
-                                dn_detail_list[i].goods_weight = dn_detail_list[i].goods_weight - \
-                                                                 back_order_goods_weight
-                                dn_detail_list[i].goods_volume = dn_detail_list[i].goods_volume - \
-                                                                 back_order_goods_volume
-                                dn_detail_list[i].goods_cost = dn_detail_list[i].goods_cost - \
-                                                                 back_order_goods_cost
-                                back_order_goods_weight_list.append(back_order_goods_weight)
-                                back_order_goods_volume_list.append(back_order_goods_volume)
-                                back_order_goods_cost_list.append(back_order_goods_cost)
+                                                                     t_code=goods_bin_stock_list[j].t_code))
+                                picking_list_label = 1
+                                dn_detail_list[i].pick_qty = dn_detail_list[i].pick_qty + bin_can_pick_qty
+                                goods_bin_stock_list[j].save()
+                                goods_qty_change.save()
+                            elif dn_need_pick_qty == bin_can_pick_qty:
+                                goods_bin_stock_list[j].pick_qty = goods_bin_stock_list[
+                                                                       j].pick_qty + bin_can_pick_qty
+                                if qs.back_order_label is True:
+                                    goods_qty_change.back_order_stock = goods_qty_change.back_order_stock - bin_can_pick_qty
+                                goods_qty_change.ordered_stock = goods_qty_change.ordered_stock - bin_can_pick_qty
+                                goods_qty_change.pick_stock = goods_qty_change.pick_stock + bin_can_pick_qty
+                                picking_list.append(PickingListModel(openid=self.request.auth.openid,
+                                                                     dn_code=dn_detail_list[i].dn_code,
+                                                                     bin_name=goods_bin_stock_list[j].bin_name,
+                                                                     goods_code=goods_bin_stock_list[j].goods_code,
+                                                                     pick_qty=bin_can_pick_qty,
+                                                                     creater=str(staff_name),
+                                                                     t_code=goods_bin_stock_list[j].t_code))
+                                picking_list_label = 1
+                                dn_detail_list[i].pick_qty = dn_detail_list[i].pick_qty + bin_can_pick_qty
+                                dn_detail_list[i].dn_status = 3
                                 dn_detail_list[i].save()
-                        elif dn_detail_list[i].goods_qty == can_pick_qty:
-                            for j in range(len(goods_bin_stock_list)):
-                                bin_can_pick_qty = goods_bin_stock_list[j].goods_qty - goods_bin_stock_list[j].pick_qty
-                                if bin_can_pick_qty > 0:
-                                    dn_need_pick_qty = dn_detail_list[i].goods_qty - dn_detail_list[i].pick_qty
-                                    if dn_need_pick_qty > bin_can_pick_qty:
-                                        goods_bin_stock_list[j].pick_qty = goods_bin_stock_list[
-                                                                               j].pick_qty + bin_can_pick_qty
-                                        if qs.back_order_label is True:
-                                            goods_qty_change.can_order_stock = goods_qty_change.can_order_stock - bin_can_pick_qty
-                                            goods_qty_change.back_order_stock = goods_qty_change.back_order_stock - bin_can_pick_qty
-                                        goods_qty_change.ordered_stock = goods_qty_change.ordered_stock - bin_can_pick_qty
-                                        goods_qty_change.pick_stock = goods_qty_change.pick_stock + bin_can_pick_qty
-                                        picking_list.append(PickingListModel(openid=self.request.auth.openid,
-                                                                             dn_code=dn_detail_list[i].dn_code,
-                                                                             bin_name=goods_bin_stock_list[j].bin_name,
-                                                                             goods_code=goods_bin_stock_list[j].goods_code,
-                                                                             pick_qty=bin_can_pick_qty,
-                                                                             creater=str(staff_name),
-                                                                             t_code=goods_bin_stock_list[j].t_code))
-                                        picking_list_label = 1
-                                        dn_detail_list[i].pick_qty = dn_detail_list[i].pick_qty + bin_can_pick_qty
-                                        goods_bin_stock_list[j].save()
-                                        goods_qty_change.save()
-                                    elif dn_need_pick_qty == bin_can_pick_qty:
-                                        goods_bin_stock_list[j].pick_qty = goods_bin_stock_list[
-                                                                               j].pick_qty + bin_can_pick_qty
-                                        if qs.back_order_label is True:
-                                            goods_qty_change.can_order_stock = goods_qty_change.can_order_stock - bin_can_pick_qty
-                                            goods_qty_change.back_order_stock = goods_qty_change.back_order_stock - bin_can_pick_qty
-                                        goods_qty_change.ordered_stock = goods_qty_change.ordered_stock - bin_can_pick_qty
-                                        goods_qty_change.pick_stock = goods_qty_change.pick_stock + bin_can_pick_qty
-                                        picking_list.append(PickingListModel(openid=self.request.auth.openid,
-                                                                             dn_code=dn_detail_list[i].dn_code,
-                                                                             bin_name=goods_bin_stock_list[j].bin_name,
-                                                                             goods_code=goods_bin_stock_list[j].goods_code,
-                                                                             pick_qty=bin_can_pick_qty,
-                                                                             creater=str(staff_name),
-                                                                             t_code=goods_bin_stock_list[j].t_code))
-                                        picking_list_label = 1
-                                        dn_detail_list[i].pick_qty = dn_detail_list[i].pick_qty + bin_can_pick_qty
-                                        dn_detail_list[i].dn_status = 3
-                                        dn_detail_list[i].save()
-                                        goods_bin_stock_list[j].save()
-                                        goods_qty_change.save()
-                                        break
-                                    else:
-                                        break
-                                elif bin_can_pick_qty == 0:
-                                    continue
-                                else:
-                                    continue
-                        elif dn_detail_list[i].goods_qty < can_pick_qty:
-                            for j in range(len(goods_bin_stock_list)):
-                                bin_can_pick_qty = goods_bin_stock_list[j].goods_qty - \
-                                                   goods_bin_stock_list[j].pick_qty
-                                if bin_can_pick_qty > 0:
-                                    dn_need_pick_qty = dn_detail_list[i].goods_qty - \
-                                                       dn_detail_list[i].pick_qty
-                                    if dn_need_pick_qty > bin_can_pick_qty:
-                                        goods_bin_stock_list[j].pick_qty = goods_bin_stock_list[j].pick_qty + \
-                                                                           bin_can_pick_qty
-                                        if qs.back_order_label is True:
-                                            goods_qty_change.can_order_stock = goods_qty_change.can_order_stock - bin_can_pick_qty
-                                            goods_qty_change.back_order_stock = goods_qty_change.back_order_stock - bin_can_pick_qty
-                                        goods_qty_change.ordered_stock = goods_qty_change.ordered_stock - \
-                                                                         bin_can_pick_qty
-                                        goods_qty_change.pick_stock = goods_qty_change.pick_stock + \
-                                                                      bin_can_pick_qty
-                                        picking_list.append(PickingListModel(openid=self.request.auth.openid,
-                                                                             dn_code=dn_detail_list[i].dn_code,
-                                                                             bin_name=goods_bin_stock_list[j].bin_name,
-                                                                             goods_code=goods_bin_stock_list[j].goods_code,
-                                                                             pick_qty=bin_can_pick_qty,
-                                                                             creater=str(staff_name),
-                                                                             t_code=goods_bin_stock_list[j].t_code))
-                                        picking_list_label = 1
-                                        dn_detail_list[i].pick_qty = dn_detail_list[i].pick_qty + \
-                                                                     bin_can_pick_qty
-                                        dn_detail_list[i].save()
-                                        goods_bin_stock_list[j].save()
-                                        goods_qty_change.save()
-                                    elif dn_need_pick_qty == bin_can_pick_qty:
-                                        goods_bin_stock_list[j].pick_qty = goods_bin_stock_list[
-                                                                               j].pick_qty + bin_can_pick_qty
-                                        if qs.back_order_label is True:
-                                            goods_qty_change.can_order_stock = goods_qty_change.can_order_stock - bin_can_pick_qty
-                                            goods_qty_change.back_order_stock = goods_qty_change.back_order_stock - bin_can_pick_qty
-                                        goods_qty_change.ordered_stock = goods_qty_change.ordered_stock - bin_can_pick_qty
-                                        goods_qty_change.pick_stock = goods_qty_change.pick_stock + bin_can_pick_qty
-                                        picking_list.append(PickingListModel(openid=self.request.auth.openid,
-                                                                             dn_code=dn_detail_list[i].dn_code,
-                                                                             bin_name=goods_bin_stock_list[j].bin_name,
-                                                                             goods_code=goods_bin_stock_list[j].goods_code,
-                                                                             pick_qty=bin_can_pick_qty,
-                                                                             creater=str(staff_name),
-                                                                             t_code=goods_bin_stock_list[j].t_code))
-                                        picking_list_label = 1
-                                        dn_detail_list[i].pick_qty = dn_detail_list[i].pick_qty + bin_can_pick_qty
-                                        dn_detail_list[i].dn_status = 3
-                                        dn_detail_list[i].save()
-                                        goods_bin_stock_list[j].save()
-                                        goods_qty_change.save()
-                                        break
-                                    elif dn_need_pick_qty < bin_can_pick_qty:
-                                        goods_bin_stock_list[j].pick_qty = goods_bin_stock_list[j].pick_qty + \
-                                                                           dn_need_pick_qty
-                                        if qs.back_order_label is True:
-                                            goods_qty_change.can_order_stock = goods_qty_change.can_order_stock - dn_need_pick_qty
-                                            goods_qty_change.back_order_stock = goods_qty_change.back_order_stock - dn_need_pick_qty
-                                        goods_qty_change.ordered_stock = goods_qty_change.ordered_stock - \
-                                                                         dn_need_pick_qty
-                                        goods_qty_change.pick_stock = goods_qty_change.pick_stock + \
-                                                                      dn_need_pick_qty
-                                        picking_list.append(PickingListModel(openid=self.request.auth.openid,
-                                                                             dn_code=dn_detail_list[i].dn_code,
-                                                                             bin_name=goods_bin_stock_list[j].bin_name,
-                                                                             goods_code=goods_bin_stock_list[j].goods_code,
-                                                                             pick_qty=dn_need_pick_qty,
-                                                                             creater=str(staff_name),
-                                                                             t_code=goods_bin_stock_list[j].t_code))
-                                        picking_list_label = 1
-                                        dn_detail_list[i].pick_qty = dn_detail_list[i].pick_qty + dn_need_pick_qty
-                                        dn_detail_list[i].dn_status = 3
-                                        dn_detail_list[i].save()
-                                        goods_bin_stock_list[j].save()
-                                        goods_qty_change.save()
-                                        break
-                                    else:
-                                        break
-                                elif bin_can_pick_qty == 0:
-                                    continue
-                                else:
-                                    continue
-                    elif can_pick_qty == 0:
-                        if qs.back_order_label is False:
-                            goods_qty_change.back_order_stock = goods_qty_change.back_order_stock + dn_detail_list[i].goods_qty
-                            back_order_goods_volume = round(goods_detail.unit_volume * dn_detail_list[i].goods_qty, 4)
-                            back_order_goods_weight = round((goods_detail.goods_weight * dn_detail_list[i].goods_qty) / 1000, 4)
-                            back_order_goods_cost = round(goods_detail.goods_price * dn_detail_list[i].goods_qty, 2)
-                            back_order_list.append(DnDetailModel(dn_code=back_order_dn_code,
-                                                                 dn_status=2,
-                                                                 customer=qs.customer,
-                                                                 goods_code=dn_detail_list[i].goods_code,
-                                                                 goods_desc=dn_detail_list[i].goods_desc,
-                                                                 goods_qty=dn_detail_list[i].goods_qty,
-                                                                 goods_weight=back_order_goods_weight,
-                                                                 goods_volume=back_order_goods_volume,
-                                                                 goods_cost=back_order_goods_cost,
-                                                                 creater=str(staff_name),
-                                                                 back_order_label=True,
-                                                                 openid=self.request.auth.openid,
-                                                                 create_time=dn_detail_list[i].create_time))
-                            back_order_list_label = 1
-                            total_weight = total_weight - back_order_goods_weight
-                            total_volume = total_volume - back_order_goods_volume
-                            total_cost = total_cost - back_order_goods_cost
-                            back_order_goods_weight_list.append(back_order_goods_weight)
-                            back_order_goods_volume_list.append(back_order_goods_volume)
-                            back_order_goods_cost_list.append(back_order_goods_cost)
-                            dn_detail_list[i].is_delete = True
-                            dn_detail_list[i].save()
-                            goods_qty_change.save()
+                                goods_bin_stock_list[j].save()
+                                goods_qty_change.save()
+                                break
+                            else:
+                                break
+                        elif bin_can_pick_qty == 0:
+                            continue
                         else:
                             continue
-                    else:
-                        continue
-                if picking_list_label == 1:
-                    if back_order_list_label == 1:
-                        back_order_total_volume = sumOfList(back_order_goods_volume_list,
-                                                            len(back_order_goods_volume_list))
-                        back_order_total_weight = sumOfList(back_order_goods_weight_list,
-                                                            len(back_order_goods_weight_list))
-                        back_order_total_cost = sumOfList(back_order_goods_cost_list,
-                                                            len(back_order_goods_cost_list))
-                        customer_city = customer.objects.filter(openid=self.request.auth.openid,
-                                                                customer_name=str(qs.customer),
-                                                                is_delete=False).first().customer_city
-                        warehouse_city = warehouse.objects.filter(
-                            openid=self.request.auth.openid).first().warehouse_city
-                        transportation_fee = transportation.objects.filter(
-                            Q(openid=self.request.auth.openid, send_city__icontains=warehouse_city,
-                              receiver_city__icontains=customer_city,
-                              is_delete=False) | Q(openid='init_data', send_city__icontains=warehouse_city,
-                                                   receiver_city__icontains=customer_city,
-                                                   is_delete=False))
-                        transportation_res = {
-                            "detail": []
-                        }
-                        transportation_back_order_res = {
-                            "detail": []
-                        }
-                        if len(transportation_fee) >= 1:
-                            transportation_list = []
-                            transportation_back_order_list = []
-                            for k in range(len(transportation_fee)):
-                                transportation_cost = transportation_calculate(total_weight,
-                                                                               total_volume,
-                                                                               transportation_fee[k].weight_fee,
-                                                                               transportation_fee[k].volume_fee,
-                                                                               transportation_fee[k].min_payment)
-                                transportation_back_order_cost = transportation_calculate(back_order_total_weight,
-                                                                               back_order_total_volume,
-                                                                               transportation_fee[k].weight_fee,
-                                                                               transportation_fee[k].volume_fee,
-                                                                               transportation_fee[k].min_payment)
-                                transportation_detail = {
-                                    "transportation_supplier": transportation_fee[k].transportation_supplier,
-                                    "transportation_cost": transportation_cost
-                                }
-                                transportation_back_order_detail = {
-                                    "transportation_supplier": transportation_fee[k].transportation_supplier,
-                                    "transportation_cost": transportation_back_order_cost
-                                }
-                                transportation_list.append(transportation_detail)
-                                transportation_back_order_list.append(transportation_back_order_detail)
-                            transportation_res['detail'] = transportation_list
-                            transportation_back_order_res['detail'] = transportation_back_order_list
-                        DnListModel.objects.create(openid=self.request.auth.openid,
-                                                   dn_code=back_order_dn_code,
-                                                   dn_status=2,
-                                                   total_weight=back_order_total_weight,
-                                                   total_volume=back_order_total_volume,
-                                                   total_cost=back_order_total_cost,
-                                                   customer=qs.customer,
-                                                   creater=str(staff_name),
-                                                   bar_code=bar_code,
-                                                   back_order_label=True,
-                                                   transportation_fee=transportation_back_order_res,
-                                                   create_time=qs.create_time)
-                        scanner.objects.create(openid=self.request.auth.openid, mode="DN", code=back_order_dn_code,
-                                               bar_code=bar_code)
-                        PickingListModel.objects.bulk_create(picking_list, batch_size=100)
-                        DnDetailModel.objects.bulk_create(back_order_list, batch_size=100)
-                        qs.total_weight = total_weight
-                        qs.total_volume = total_volume
-                        qs.total_cost = total_cost
-                        qs.transportation_fee = transportation_res
-                        qs.dn_status = 3
-                        qs.save()
-                    elif back_order_list_label == 0:
-                        PickingListModel.objects.bulk_create(picking_list, batch_size=100)
-                        qs.dn_status = 3
-                        qs.save()
-                elif picking_list_label == 0:
-                    if back_order_list_label == 1:
-                        DnDetailModel.objects.bulk_create(back_order_list, batch_size=100)
-                        DnListModel.objects.create(openid=self.request.auth.openid,
-                                                   dn_code=back_order_dn_code,
-                                                   dn_status=2,
-                                                   total_weight=qs.total_weight,
-                                                   total_volume=qs.total_volume,
-                                                   total_cost=qs.total_cost,
-                                                   customer=qs.customer,
-                                                   creater=str(staff_name),
-                                                   bar_code=bar_code,
-                                                   back_order_label=True,
-                                                   transportation_fee=qs.transportation_fee,
-                                                   create_time=qs.create_time)
-                        scanner.objects.create(openid=self.request.auth.openid, mode="DN", code=back_order_dn_code,
-                                               bar_code=bar_code)
-                        qs.is_delete = True
-                        qs.dn_status = 3
-                        qs.save()
-                return Response({"detail": "success"}, status=200)
+                elif dn_detail_list[i].goods_qty < can_pick_qty:
+                    for j in range(len(goods_bin_stock_list)):
+                        bin_can_pick_qty = goods_bin_stock_list[j].goods_qty - \
+                                           goods_bin_stock_list[j].pick_qty
+                        if bin_can_pick_qty > 0:
+                            dn_need_pick_qty = dn_detail_list[i].goods_qty - \
+                                               dn_detail_list[i].pick_qty
+                            if dn_need_pick_qty > bin_can_pick_qty:
+                                goods_bin_stock_list[j].pick_qty = goods_bin_stock_list[j].pick_qty + \
+                                                                   bin_can_pick_qty
+                                if qs.back_order_label is True:
+                                    goods_qty_change.back_order_stock = goods_qty_change.back_order_stock - bin_can_pick_qty
+                                goods_qty_change.ordered_stock = goods_qty_change.ordered_stock - \
+                                                                 bin_can_pick_qty
+                                goods_qty_change.pick_stock = goods_qty_change.pick_stock + \
+                                                              bin_can_pick_qty
+                                picking_list.append(PickingListModel(openid=self.request.auth.openid,
+                                                                     dn_code=dn_detail_list[i].dn_code,
+                                                                     bin_name=goods_bin_stock_list[j].bin_name,
+                                                                     goods_code=goods_bin_stock_list[j].goods_code,
+                                                                     pick_qty=bin_can_pick_qty,
+                                                                     creater=str(staff_name),
+                                                                     t_code=goods_bin_stock_list[j].t_code))
+                                picking_list_label = 1
+                                dn_detail_list[i].pick_qty = dn_detail_list[i].pick_qty + \
+                                                             bin_can_pick_qty
+                                dn_detail_list[i].save()
+                                goods_bin_stock_list[j].save()
+                                goods_qty_change.save()
+                            elif dn_need_pick_qty == bin_can_pick_qty:
+                                goods_bin_stock_list[j].pick_qty = goods_bin_stock_list[
+                                                                       j].pick_qty + bin_can_pick_qty
+                                if qs.back_order_label is True:
+                                    goods_qty_change.back_order_stock = goods_qty_change.back_order_stock - bin_can_pick_qty
+                                goods_qty_change.ordered_stock = goods_qty_change.ordered_stock - bin_can_pick_qty
+                                goods_qty_change.pick_stock = goods_qty_change.pick_stock + bin_can_pick_qty
+                                picking_list.append(PickingListModel(openid=self.request.auth.openid,
+                                                                     dn_code=dn_detail_list[i].dn_code,
+                                                                     bin_name=goods_bin_stock_list[j].bin_name,
+                                                                     goods_code=goods_bin_stock_list[j].goods_code,
+                                                                     pick_qty=bin_can_pick_qty,
+                                                                     creater=str(staff_name),
+                                                                     t_code=goods_bin_stock_list[j].t_code))
+                                picking_list_label = 1
+                                dn_detail_list[i].pick_qty = dn_detail_list[i].pick_qty + bin_can_pick_qty
+                                dn_detail_list[i].dn_status = 3
+                                dn_detail_list[i].save()
+                                goods_bin_stock_list[j].save()
+                                goods_qty_change.save()
+                                break
+                            elif dn_need_pick_qty < bin_can_pick_qty:
+                                goods_bin_stock_list[j].pick_qty = goods_bin_stock_list[j].pick_qty + \
+                                                                   dn_need_pick_qty
+                                if qs.back_order_label is True:
+                                    goods_qty_change.back_order_stock = goods_qty_change.back_order_stock - dn_need_pick_qty
+                                goods_qty_change.ordered_stock = goods_qty_change.ordered_stock - \
+                                                                 dn_need_pick_qty
+                                goods_qty_change.pick_stock = goods_qty_change.pick_stock + \
+                                                              dn_need_pick_qty
+                                picking_list.append(PickingListModel(openid=self.request.auth.openid,
+                                                                     dn_code=dn_detail_list[i].dn_code,
+                                                                     bin_name=goods_bin_stock_list[j].bin_name,
+                                                                     goods_code=goods_bin_stock_list[j].goods_code,
+                                                                     pick_qty=dn_need_pick_qty,
+                                                                     creater=str(staff_name),
+                                                                     t_code=goods_bin_stock_list[j].t_code))
+                                picking_list_label = 1
+                                dn_detail_list[i].pick_qty = dn_detail_list[i].pick_qty + dn_need_pick_qty
+                                dn_detail_list[i].dn_status = 3
+                                dn_detail_list[i].save()
+                                goods_bin_stock_list[j].save()
+                                goods_qty_change.save()
+                                break
+                            else:
+                                break
+                        elif bin_can_pick_qty == 0:
+                            continue
+                        else:
+                            continue
+            elif can_pick_qty == 0:
+                if qs.back_order_label is False:
+                    goods_qty_change.back_order_stock = goods_qty_change.back_order_stock + dn_detail_list[i].goods_qty
+                    back_order_goods_volume = round(goods_detail.unit_volume * dn_detail_list[i].goods_qty, 4)
+                    back_order_goods_weight = round((goods_detail.goods_weight * dn_detail_list[i].goods_qty) / 1000, 4)
+                    back_order_goods_cost = round(goods_detail.goods_price * dn_detail_list[i].goods_qty, 2)
+                    back_order_list.append(DnDetailModel(dn_code=back_order_dn_code,
+                                                         dn_status=2,
+                                                         customer=qs.customer,
+                                                         goods_code=dn_detail_list[i].goods_code,
+                                                         goods_desc=dn_detail_list[i].goods_desc,
+                                                         goods_qty=dn_detail_list[i].goods_qty,
+                                                         goods_weight=back_order_goods_weight,
+                                                         goods_volume=back_order_goods_volume,
+                                                         goods_cost=back_order_goods_cost,
+                                                         creater=str(staff_name),
+                                                         back_order_label=True,
+                                                         openid=self.request.auth.openid,
+                                                         create_time=dn_detail_list[i].create_time))
+                    back_order_list_label = 1
+                    total_weight = total_weight - back_order_goods_weight
+                    total_volume = total_volume - back_order_goods_volume
+                    total_cost = total_cost - back_order_goods_cost
+                    back_order_goods_weight_list.append(back_order_goods_weight)
+                    back_order_goods_volume_list.append(back_order_goods_volume)
+                    back_order_goods_cost_list.append(back_order_goods_cost)
+                    dn_detail_list[i].is_delete = True
+                    dn_detail_list[i].save()
+                    goods_qty_change.save()
+                else:
+                    waiting_list.append((dn_detail_list[i], goods_detail))
             else:
-                raise APIException({"detail": "This Order Does Not in Release Status"})
+                continue
+        if picking_list_label == 1:
+            # 欠货单里有的行分到了货、有的行仍然无货：无货的行转到新的欠货单，
+            # 否则单头进入待拣货后，这些行会一直卡在状态 2。欠货数之前已记过，这里不再累加。
+            for waiting_detail, goods_detail in waiting_list:
+                back_order_goods_volume = round(goods_detail.unit_volume * waiting_detail.goods_qty, 4)
+                back_order_goods_weight = round((goods_detail.goods_weight * waiting_detail.goods_qty) / 1000, 4)
+                back_order_goods_cost = round(goods_detail.goods_price * waiting_detail.goods_qty, 2)
+                back_order_list.append(DnDetailModel(dn_code=back_order_dn_code,
+                                                     dn_status=2,
+                                                     customer=qs.customer,
+                                                     goods_code=waiting_detail.goods_code,
+                                                     goods_desc=waiting_detail.goods_desc,
+                                                     goods_qty=waiting_detail.goods_qty,
+                                                     goods_weight=back_order_goods_weight,
+                                                     goods_volume=back_order_goods_volume,
+                                                     goods_cost=back_order_goods_cost,
+                                                     creater=str(staff_name),
+                                                     back_order_label=True,
+                                                     openid=self.request.auth.openid,
+                                                     create_time=waiting_detail.create_time))
+                back_order_list_label = 1
+                total_weight = total_weight - back_order_goods_weight
+                total_volume = total_volume - back_order_goods_volume
+                total_cost = total_cost - back_order_goods_cost
+                back_order_goods_weight_list.append(back_order_goods_weight)
+                back_order_goods_volume_list.append(back_order_goods_volume)
+                back_order_goods_cost_list.append(back_order_goods_cost)
+                waiting_detail.is_delete = True
+                waiting_detail.save()
+            if back_order_list_label == 1:
+                back_order_total_volume = sumOfList(back_order_goods_volume_list,
+                                                    len(back_order_goods_volume_list))
+                back_order_total_weight = sumOfList(back_order_goods_weight_list,
+                                                    len(back_order_goods_weight_list))
+                back_order_total_cost = sumOfList(back_order_goods_cost_list,
+                                                    len(back_order_goods_cost_list))
+                customer_city = customer.objects.filter(openid=self.request.auth.openid,
+                                                        customer_name=str(qs.customer),
+                                                        is_delete=False).first().customer_city
+                warehouse_city = warehouse.objects.filter(
+                    openid=self.request.auth.openid).first().warehouse_city
+                transportation_fee = transportation.objects.filter(
+                    Q(openid=self.request.auth.openid, send_city__icontains=warehouse_city,
+                      receiver_city__icontains=customer_city,
+                      is_delete=False) | Q(openid='init_data', send_city__icontains=warehouse_city,
+                                           receiver_city__icontains=customer_city,
+                                           is_delete=False))
+                transportation_res = {
+                    "detail": []
+                }
+                transportation_back_order_res = {
+                    "detail": []
+                }
+                if len(transportation_fee) >= 1:
+                    transportation_list = []
+                    transportation_back_order_list = []
+                    for k in range(len(transportation_fee)):
+                        transportation_cost = transportation_calculate(total_weight,
+                                                                       total_volume,
+                                                                       transportation_fee[k].weight_fee,
+                                                                       transportation_fee[k].volume_fee,
+                                                                       transportation_fee[k].min_payment)
+                        transportation_back_order_cost = transportation_calculate(back_order_total_weight,
+                                                                       back_order_total_volume,
+                                                                       transportation_fee[k].weight_fee,
+                                                                       transportation_fee[k].volume_fee,
+                                                                       transportation_fee[k].min_payment)
+                        transportation_detail = {
+                            "transportation_supplier": transportation_fee[k].transportation_supplier,
+                            "transportation_cost": transportation_cost
+                        }
+                        transportation_back_order_detail = {
+                            "transportation_supplier": transportation_fee[k].transportation_supplier,
+                            "transportation_cost": transportation_back_order_cost
+                        }
+                        transportation_list.append(transportation_detail)
+                        transportation_back_order_list.append(transportation_back_order_detail)
+                    transportation_res['detail'] = transportation_list
+                    transportation_back_order_res['detail'] = transportation_back_order_list
+                DnListModel.objects.create(openid=self.request.auth.openid,
+                                           dn_code=back_order_dn_code,
+                                           dn_status=2,
+                                           total_weight=back_order_total_weight,
+                                           total_volume=back_order_total_volume,
+                                           total_cost=back_order_total_cost,
+                                           customer=qs.customer,
+                                           creater=str(staff_name),
+                                           bar_code=bar_code,
+                                           back_order_label=True,
+                                           transportation_fee=transportation_back_order_res,
+                                           create_time=qs.create_time)
+                scanner.objects.create(openid=self.request.auth.openid, mode="DN", code=back_order_dn_code,
+                                       bar_code=bar_code)
+                PickingListModel.objects.bulk_create(picking_list, batch_size=100)
+                DnDetailModel.objects.bulk_create(back_order_list, batch_size=100)
+                qs.total_weight = total_weight
+                qs.total_volume = total_volume
+                qs.total_cost = total_cost
+                qs.transportation_fee = transportation_res
+                qs.dn_status = 3
+                qs.save()
+            elif back_order_list_label == 0:
+                PickingListModel.objects.bulk_create(picking_list, batch_size=100)
+                qs.dn_status = 3
+                qs.save()
+        elif picking_list_label == 0:
+            if back_order_list_label == 1:
+                DnDetailModel.objects.bulk_create(back_order_list, batch_size=100)
+                DnListModel.objects.create(openid=self.request.auth.openid,
+                                           dn_code=back_order_dn_code,
+                                           dn_status=2,
+                                           total_weight=qs.total_weight,
+                                           total_volume=qs.total_volume,
+                                           total_cost=qs.total_cost,
+                                           customer=qs.customer,
+                                           creater=str(staff_name),
+                                           bar_code=bar_code,
+                                           back_order_label=True,
+                                           transportation_fee=qs.transportation_fee,
+                                           create_time=qs.create_time)
+                scanner.objects.create(openid=self.request.auth.openid, mode="DN", code=back_order_dn_code,
+                                       bar_code=bar_code)
+                qs.is_delete = True
+                qs.dn_status = 3
+                qs.save()
+        for line in release_lines:
+            line['picked_qty'] = sum(pick.pick_qty for pick in picking_list if pick.goods_code == line['goods_code'])
+            line['back_order_qty'] = line['need_qty'] - line['picked_qty']
+        if picking_list_label == 1:
+            result = 'partial' if back_order_list_label == 1 else 'all'
+        else:
+            result = 'none_to_backorder' if back_order_list_label == 1 else 'none'
+        return {
+            "dn_code": qs.dn_code,
+            "result": result,
+            "back_order_dn_code": back_order_dn_code if back_order_list_label == 1 else '',
+            "lines": release_lines
+        }
 
 class DnPickingListViewSet(viewsets.ModelViewSet):
     """
@@ -1635,6 +1230,7 @@ class DnPickedViewSet(viewsets.ModelViewSet):
                     else:
                         continue
             qs.dn_status = 4
+            short_pick = []
             staff_name = staff.objects.filter(openid=self.request.auth.openid,
                                               id=self.request.META.get('HTTP_OPERATOR')).first().staff_name
             for j in range(len(data['goodsData'])):
@@ -1682,8 +1278,13 @@ class DnPickedViewSet(viewsets.ModelViewSet):
                     pick_qty_change.save()
                     bin_qty_change.save()
                 elif int(data['goodsData'][j].get('pick_qty')) < pick_qty_change.pick_qty:
+                    short_pick.append({
+                        "bin_name": pick_qty_change.bin_name,
+                        "goods_code": pick_qty_change.goods_code,
+                        "short_qty": pick_qty_change.pick_qty - int(data['goodsData'][j].get('pick_qty'))
+                    })
                     goods_qty_change.onhand_stock = goods_qty_change.onhand_stock - int(data['goodsData'][j].get('pick_qty'))
-                    goods_qty_change.pick_stock = goods_qty_change.pick_stock - dn_detail.pick_qty
+                    goods_qty_change.pick_stock = goods_qty_change.pick_stock - pick_qty_change.pick_qty
                     goods_qty_change.picked_stock = goods_qty_change.picked_stock + int(data['goodsData'][j].get('pick_qty'))
                     goods_qty_change.can_order_stock = goods_qty_change.can_order_stock + (int(pick_qty_change.pick_qty) - int(
                         data['goodsData'][j].get('pick_qty')))
@@ -1703,7 +1304,7 @@ class DnPickedViewSet(viewsets.ModelViewSet):
                 dn_detail.save()
             if DnDetailModel.objects.filter(openid=self.request.auth.openid, dn_code=str(data['dn_code']), dn_status=3).exists() is False:
                 qs.save()
-            return Response({"Detail": "success"}, status=200)
+            return Response({"Detail": "success", "short_pick": short_pick}, status=200)
 
     def update(self, request, *args, **kwargs):
         delete_data = stockbin.objects.filter(openid=self.request.auth.openid,
@@ -1735,6 +1336,7 @@ class DnPickedViewSet(viewsets.ModelViewSet):
                     else:
                         continue
             qs.dn_status = 4
+            short_pick = []
             staff_name = staff.objects.filter(openid=self.request.auth.openid,
                                               id=self.request.META.get('HTTP_OPERATOR')).first().staff_name
             for j in range(len(data['goodsData'])):
@@ -1773,31 +1375,36 @@ class DnPickedViewSet(viewsets.ModelViewSet):
                                           create_time__gte=cur_date).update(goods_qty=cycle_qty)
                 if int(data['goodsData'][j].get('picked_qty')) == pick_qty_change.pick_qty:
                     goods_qty_change.onhand_stock = goods_qty_change.onhand_stock - int(
-                        data['goodsData'][j].get('pick_qty'))
+                        data['goodsData'][j].get('picked_qty'))
                     goods_qty_change.pick_stock = goods_qty_change.pick_stock - int(
                         data['goodsData'][j].get('picked_qty'))
                     goods_qty_change.picked_stock = goods_qty_change.picked_stock + int(
                         data['goodsData'][j].get('picked_qty'))
                     pick_qty_change.picked_qty = int(data['goodsData'][j].get('picked_qty'))
                     pick_qty_change.picking_status = 1
-                    bin_qty_change.goods_qty = bin_qty_change.goods_qty - int(data['goodsData'][j].get('pick_qty'))
+                    bin_qty_change.goods_qty = bin_qty_change.goods_qty - int(data['goodsData'][j].get('picked_qty'))
                     bin_qty_change.pick_qty = bin_qty_change.pick_qty - int(data['goodsData'][j].get('picked_qty'))
                     bin_qty_change.picked_qty = bin_qty_change.picked_qty + int(data['goodsData'][j].get('picked_qty'))
                     goods_qty_change.save()
                     pick_qty_change.save()
                     bin_qty_change.save()
                 elif int(data['goodsData'][j].get('picked_qty')) < pick_qty_change.pick_qty:
+                    short_pick.append({
+                        "bin_name": pick_qty_change.bin_name,
+                        "goods_code": pick_qty_change.goods_code,
+                        "short_qty": pick_qty_change.pick_qty - int(data['goodsData'][j].get('picked_qty'))
+                    })
                     goods_qty_change.onhand_stock = goods_qty_change.onhand_stock - int(
-                        data['goodsData'][j].get('pick_qty'))
-                    goods_qty_change.pick_stock = goods_qty_change.pick_stock - dn_detail.pick_qty
+                        data['goodsData'][j].get('picked_qty'))
+                    goods_qty_change.pick_stock = goods_qty_change.pick_stock - pick_qty_change.pick_qty
                     goods_qty_change.picked_stock = goods_qty_change.picked_stock + int(
                         data['goodsData'][j].get('picked_qty'))
                     goods_qty_change.can_order_stock = goods_qty_change.can_order_stock + (
                                 int(pick_qty_change.pick_qty) - int(
-                            data['goodsData'][j].get('pick_qty')))
+                            data['goodsData'][j].get('picked_qty')))
                     pick_qty_change.picked_qty = int(data['goodsData'][j].get('picked_qty'))
                     pick_qty_change.picking_status = 1
-                    bin_qty_change.goods_qty = bin_qty_change.goods_qty - pick_qty_change.pick_qty
+                    bin_qty_change.goods_qty = bin_qty_change.goods_qty - int(data['goodsData'][j].get('picked_qty'))
                     bin_qty_change.pick_qty = bin_qty_change.pick_qty - pick_qty_change.pick_qty
                     bin_qty_change.picked_qty = bin_qty_change.picked_qty + int(data['goodsData'][j].get('picked_qty'))
                     goods_qty_change.save()
@@ -1809,10 +1416,13 @@ class DnPickedViewSet(viewsets.ModelViewSet):
                 if PickingListModel.objects.filter(openid=self.request.auth.openid, dn_code=str(data['dn_code']), picking_status=0).exists():
                     dn_detail.save()
                 else:
-                    qs.save()
-                    dn_detail.dn_status = 4
                     dn_detail.save()
-            return Response({"Detail": "success"}, status=200)
+                    # PDA 逐行提交：最后一行拣完时，整张单的明细一起变成"已拣货"，
+                    # 否则先拣完的商品停在状态 3，发货时会被漏掉
+                    DnDetailModel.objects.filter(openid=self.request.auth.openid, dn_code=str(data['dn_code']),
+                                                 dn_status=3, is_delete=False).update(dn_status=4)
+                    qs.save()
+            return Response({"Detail": "success", "short_pick": short_pick}, status=200)
 
 class DnDispatchViewSet(viewsets.ModelViewSet):
     """
@@ -1874,7 +1484,7 @@ class DnDispatchViewSet(viewsets.ModelViewSet):
                     dn_detail[i].intransit_qty = dn_detail[i].picked_qty
                     dn_detail[i].save()
                     goods_qty_change.save()
-                    if goods_qty_change.goods_qty == 0 and goods_qty_change.back_order_stock == 0:
+                    if goods_qty_change.is_blank():
                         goods_qty_change.delete()
                 for j in range(len(pick_qty_change)):
                     bin_qty_change = stockbin.objects.filter(openid=self.request.auth.openid,
@@ -2020,7 +1630,7 @@ class FileListDownloadView(viewsets.ModelViewSet):
             empty_qs = DnListModel.objects.filter(
                 Q(openid=self.request.auth.openid, dn_status=1, is_delete=False) & Q(customer=''))
             cur_date = timezone.now()
-            date_check = relativedelta(day=1)
+            date_check = relativedelta(days=1)
             if len(empty_qs) > 0:
                 for i in range(len(empty_qs)):
                     if empty_qs[i].create_time <= cur_date - date_check:

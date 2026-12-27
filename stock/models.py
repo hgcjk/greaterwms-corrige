@@ -29,6 +29,14 @@ class StockListModel(models.Model):
         verbose_name_plural = "Stock List"
         ordering = ['-id']
 
+    QTY_FIELDS = ('goods_qty', 'onhand_stock', 'can_order_stock', 'ordered_stock', 'inspect_stock', 'hold_stock',
+                  'damage_stock', 'asn_stock', 'dn_stock', 'pre_load_stock', 'pre_sort_stock', 'sorted_stock',
+                  'pick_stock', 'picked_stock', 'back_order_stock')
+
+    def is_blank(self):
+        """所有数量都是 0 才能删掉这一行，否则会丢掉还没发货的订单占用"""
+        return not any(getattr(self, field) for field in self.QTY_FIELDS)
+
 class StockBinModel(models.Model):
     bin_name = models.CharField(max_length=255, verbose_name="Bin Name")
     goods_code = models.CharField(max_length=255, verbose_name="Goods Code")

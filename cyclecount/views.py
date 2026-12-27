@@ -17,7 +17,8 @@ from .filter import QTYRecorderListFilter
 from .serializers import FileRenderSerializer, FileRenderAllSerializer
 from .models import QTYRecorder
 from .models import ManualCyclecountModeModel
-from userprofile.models import Users
+from django.db.models import Sum
+from .services import locate_line
 from stock.views import StockBinViewSet
 from utils.md5 import Md5
 from staff.models import ListModel as staff
@@ -106,17 +107,17 @@ class CyclecountModeDayViewSet(viewsets.ModelViewSet):
     def create(self, request, *args, **kwargs):
         data = self.request.data
         for i in range(len(data)):
-            CyclecountModeDayModel.objects.filter(openid=self.request.auth.openid,
-                                                  t_code=data[i]['t_code']).update(
-                physical_inventory=data[i]['physical_inventory'], cyclecount_status=1,
-                difference=data[i]['physical_inventory'] - data[i]['goods_qty'])
+            line = locate_line(self.get_queryset(), data[i])
+            line.physical_inventory = data[i]['physical_inventory']
+            line.difference = data[i]['physical_inventory'] - line.goods_qty
+            line.cyclecount_status = 1
+            line.save()
         return Response({"detail": "success"}, status=200)
 
     def update(self, request, *args, **kwargs):
         data = self.request.data
         for i in range(len(data)):
-            scan_count_data = self.get_queryset().filter(openid=self.request.auth.openid,
-                                                  t_code=data[i]['t_code']).first()
+            scan_count_data = locate_line(self.get_queryset(), data[i])
             scan_count_data.physical_inventory = scan_count_data.physical_inventory + data[i]['physical_inventory']
             scan_count_data.difference = data[i]['physical_inventory'] - data[i]['goods_qty']
             scan_count_data.cyclecount_status = 1
@@ -304,16 +305,17 @@ class GetGoodsCyclecountViewSet(StockBinViewSet):
         staff_name = staff.objects.filter(openid=self.request.auth.openid, id=self.request.META.get('HTTP_OPERATOR')).first().staff_name
         queryset = self.filter_queryset(self.get_queryset())
         goods_code = self.request.GET.get('goods_code', '')
-        for i in queryset:
-            if (d:=ManualCyclecountModeModel.objects.filter(cyclecount_status=0, bin_name=i.bin_name, goods_code=goods_code)).exists():
-                d.delete()
+        bin_stock = queryset.order_by().values('bin_name').annotate(sum=Sum('goods_qty')).order_by('bin_name')
+        for i in bin_stock:
+            ManualCyclecountModeModel.objects.filter(openid=self.request.auth.openid, cyclecount_status=0,
+                                                     bin_name=i['bin_name'], goods_code=goods_code).delete()
             data = {
                 'openid': self.request.auth.openid,
                 'creater': staff_name,
                 'cyclecount_status': 0,
-                'bin_name': i.bin_name,
+                'bin_name': i['bin_name'],
                 'goods_code': goods_code,
-                'goods_qty': i.goods_qty,
+                'goods_qty': i['sum'],
                 'physical_inventory': 0,
                 'difference': 0,
                 't_code': Md5.md5(goods_code)
@@ -321,7 +323,8 @@ class GetGoodsCyclecountViewSet(StockBinViewSet):
             serializer = serializers.ManualCyclecountPostSerializer(data=data)
             serializer.is_valid(raise_exception=True)
             serializer.save()
-        queryset = ManualCyclecountModeModel.objects.filter(goods_code=goods_code, cyclecount_status=0)
+        queryset = ManualCyclecountModeModel.objects.filter(openid=self.request.auth.openid, goods_code=goods_code,
+                                                            cyclecount_status=0)
         page = self.paginate_queryset(queryset)
         if page is not None:
             serializer = serializers.ManualCyclecountGetSerializer(instance=page, many=True)
@@ -366,18 +369,12 @@ class ManualCyclecountViewSet(viewsets.ModelViewSet):
         if self.request.user:
             cur_date = timezone.now()
             delt_date = relativedelta(days=1)
-            u = Users.objects.filter(vip=9).first()
-            if u is None:
-                superopenid = None
-            else:
-                superopenid = u.openid
             query_dict = {
+                'openid': self.request.auth.openid,
                 'cyclecount_status': 0,
                 'update_time__gte': str((cur_date - delt_date).date()) + ' 00:00:00',
                 'update_time__lte': str((cur_date + delt_date).date()) + ' 00:00:00'
             }
-            if self.request.auth.openid != superopenid:
-                query_dict['openid'] = self.request.auth.openid
             if id is not None:
                 query_dict['id'] = id
             return ManualCyclecountModeModel.objects.filter(**query_dict)
@@ -397,18 +394,17 @@ class ManualCyclecountViewSet(viewsets.ModelViewSet):
     def create(self, request, *args, **kwargs):
         data = self.request.data
         for i in range(len(data)):
-            ManualCyclecountModeModel.objects.filter(openid=self.request.auth.openid, t_code=data[i]['t_code']).update(
-                physical_inventory=data[i]['physical_inventory'],
-                cyclecount_status=1,
-                difference=data[i]['physical_inventory'] - data[i]['goods_qty']
-            )
+            line = locate_line(self.get_queryset(), data[i])
+            line.physical_inventory = data[i]['physical_inventory']
+            line.difference = data[i]['physical_inventory'] - line.goods_qty
+            line.cyclecount_status = 1
+            line.save()
         return Response({"detail": "success"}, status=200)
 
     def update(self, request, *args, **kwargs):
         data = self.request.data
         for i in range(len(data)):
-            scan_count_data = self.get_queryset().filter(openid=self.request.auth.openid,
-                                                  t_code=data[i]['t_code']).first()
+            scan_count_data = locate_line(self.get_queryset(), data[i])
             scan_count_data.physical_inventory = scan_count_data.physical_inventory + data[i]['physical_inventory']
             scan_count_data.difference = data[i]['physical_inventory'] - data[i]['goods_qty']
             scan_count_data.cyclecount_status = 1
@@ -437,16 +433,10 @@ class ManualCyclecountRecorderViewSet(viewsets.ModelViewSet):
         if self.request.user:
             date_choice = self.request.GET.get('create_time', '')
             cur_time = timezone.now().date()
-            u = Users.objects.filter(vip=9).first()
-            if u is None:
-                superopenid = None
-            else:
-                superopenid = u.openid
             query_dict = {
+                'openid': self.request.auth.openid,
                 'cyclecount_status': 1
             }
-            if self.request.auth.openid != superopenid:
-                query_dict['openid'] = self.request.auth.openid
             if date_choice:
                 query_dict['update_time__gte'] = str(date_choice) + ' 00:00:00'
                 query_dict['update_time__lte'] = str(date_choice) + ' 23:59:59'
@@ -483,17 +473,11 @@ class ManualFileDownloadView(viewsets.ModelViewSet):
         if self.request.user:
             cur_date = timezone.now()
             delt_date = relativedelta(days=1)
-            u = Users.objects.filter(vip=9).first()
-            if u is None:
-                superopenid = None
-            else:
-                superopenid = u.openid
             query_dict = {
+                'openid': self.request.auth.openid,
                 'cyclecount_status': 0,
                 'update_time__gte': str((cur_date - delt_date).date()) + ' 00:00:00'
             }
-            if self.request.auth.openid != superopenid:
-                query_dict['openid'] = self.request.auth.openid
             if id is not None:
                 query_dict['id'] = id
             return ManualCyclecountModeModel.objects.filter(**query_dict)

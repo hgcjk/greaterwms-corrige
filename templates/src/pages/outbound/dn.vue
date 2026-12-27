@@ -1474,19 +1474,44 @@ export default {
         _this.orderreleaseid = e.id
       }
     },
+    showReleaseResult (orders) {
+      var _this = this
+      if (!orders.length) {
+        _this.$q.notify({ message: _this.$t('outbound.release_empty'), icon: 'info', color: 'warning' })
+      }
+      orders.forEach(order => {
+        var title = order.dn_code + ' ' + _this.$t('outbound.release_' + order.result)
+        if (order.result === 'all') {
+          _this.$q.notify({ message: title, icon: 'check', color: 'green' })
+          return
+        }
+        if (order.back_order_dn_code) {
+          title += ' ' + order.back_order_dn_code
+        }
+        // 欠货提示不自动消失，操作员要有时间记下单号（issues/001）
+        _this.$q.notify({
+          message: title,
+          caption: order.lines.filter(line => line.back_order_qty > 0).map(line => line.goods_code + ': ' +
+            _this.$t('outbound.release_line', {
+              need: line.need_qty,
+              picked: line.picked_qty,
+              back: line.back_order_qty
+            })).join('; '),
+          icon: 'warning',
+          color: 'warning',
+          textColor: 'black',
+          timeout: 0,
+          actions: [{ label: _this.$t('outbound.release_known'), color: 'black' }]
+        })
+      })
+    },
     orderreleaseAllData () {
       var _this = this
       postauth(_this.pathname + 'orderrelease/', {})
         .then(res => {
           _this.table_list = []
           _this.getList()
-          if (!res.detail) {
-            _this.$q.notify({
-              message: 'Success Release All Order',
-              icon: 'check',
-              color: 'green'
-            })
-          }
+          _this.showReleaseResult(res.release_result)
         })
         .catch(err => {
           _this.$q.notify({
@@ -1503,13 +1528,7 @@ export default {
           _this.table_list = []
           _this.orderreleaseDataCancel()
           _this.getList()
-          if (!res.detail) {
-            _this.$q.notify({
-              message: 'Success Release DN Code',
-              icon: 'check',
-              color: 'green'
-            })
-          }
+          _this.showReleaseResult(res.release_result)
         })
         .catch(err => {
           _this.$q.notify({
@@ -1637,6 +1656,17 @@ export default {
               message: 'Success Confirm Picking List',
               icon: 'check',
               color: 'green'
+            })
+          }
+          if (res.short_pick && res.short_pick.length) {
+            _this.$q.notify({
+              message: _this.$t('outbound.short_pick'),
+              caption: res.short_pick.map(row => row.bin_name + ' ' + row.goods_code + ': -' + row.short_qty).join('; '),
+              icon: 'warning',
+              color: 'warning',
+              textColor: 'black',
+              timeout: 0,
+              actions: [{ label: _this.$t('outbound.release_known'), color: 'black' }]
             })
           }
         })

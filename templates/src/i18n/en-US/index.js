@@ -357,6 +357,14 @@ export default {
     }
   },
   outbound: {
+    release_all: 'Picking list created for all goods',
+    release_partial: 'Only part of the stock was allocated, the rest moved to a back order',
+    release_none_to_backorder: 'No stock available, no picking list created, the whole order moved to a back order',
+    release_none: 'Still no stock available, no picking list created',
+    release_line: 'need {need}, allocated {picked}, back order {back}',
+    release_empty: 'No order is waiting for release',
+    short_pick: 'Short pick: the difference is orderable again, no back order is created',
+    release_known: 'OK',
     dn: 'DN',
     freshorder: 'Pre Order',
     neworder: 'New Order',

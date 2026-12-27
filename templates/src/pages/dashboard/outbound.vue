@@ -68,7 +68,7 @@ export default {
             _this.barChartOption.series = res.series;
           })
           .catch(err => {
-            console.log(err);
+            _this.$q.notify({ message: err.detail, icon: 'close', color: 'negative' });
           });
       } else {
       }

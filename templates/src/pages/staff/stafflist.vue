@@ -498,13 +498,8 @@ export default {
     },
     RandomCheckCode () {
       var _this = this
-      var code = ''
-      var codeLength = 4
-      var random = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
-      for (var i = 0; i < codeLength; i++) {
-        var index = Math.floor(Math.random() * 9)
-        code += random[index]
-      }
+      // 1000～9999，和后端注册时的规则一致：每位都可能是 9，且不会因为首位是 0 而丢位
+      var code = Math.floor(Math.random() * 9000) + 1000
       _this.newFormData.check_code = code
     },
     newDataSubmit () {

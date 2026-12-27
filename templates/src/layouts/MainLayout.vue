@@ -588,8 +588,6 @@
               square
               :label="$t('index.your_openid')"
               v-model="openid"
-              disable
-              readonly
               @keyup.enter="Login()"
             />
             <q-input
@@ -1001,27 +999,24 @@ export default {
     },
     staffType () {
       var _this = this
-      getauth('staff/?staff_name=' + _this.login_name).then((res) => {
-        LocalStorage.set('staff_type', res.results[0].staff_type)
+      getauth('staff/' + LocalStorage.getItem('login_id') + '/').then((res) => {
+        LocalStorage.set('staff_type', res.staff_type)
       })
     },
     warehouseOptionsGet () {
       var _this = this
       get('warehouse/multiple/?max_page=30')
         .then((res) => {
-          if (res.count === 1) {
-            _this.openid = res.results[0].openid
+          // 这个接口不需要登录，只返回仓库名称，不再返回 openid（issues/002）
+          _this.warehouseOptions = res.results
+          if (LocalStorage.has('auth')) {
+            getauth('warehouse/').then((own) => {
+              if (own.results.length) {
+                _this.warehouse_name = own.results[0].warehouse_name
+              }
+            })
+          } else if (res.results.length === 1) {
             _this.warehouse_name = res.results[0].warehouse_name
-            LocalStorage.set('openid', _this.openid)
-          } else {
-            _this.warehouseOptions = res.results
-            if (LocalStorage.has('openid')) {
-              _this.warehouseOptions.forEach((item, index) => {
-                if (item.openid === LocalStorage.getItem('openid')) {
-                  _this.warehouse_name = item.warehouse_name
-                }
-              })
-            }
           }
         })
         .catch((err) => {
@@ -1036,15 +1031,17 @@ export default {
     warehouseChange (e) {
       var _this = this
       _this.warehouse_name = _this.warehouseOptions[e].warehouse_name
-      _this.openid = _this.warehouseOptions[e].openid
-      LocalStorage.set('openid', _this.openid)
+      // 切换仓库必须用该仓库的管理员账号重新登录，由登录接口返回 openid
+      _this.openid = ''
+      LocalStorage.set('openid', '')
       LocalStorage.set('staff_type', 'Admin')
       _this.login_name = ''
       LocalStorage.set('login_name', '')
       _this.authin = '0'
-      _this.isLoggedIn()
       LocalStorage.remove('auth')
       SessionStorage.remove('axios_check')
+      _this.activeTab = 'admin'
+      _this.login = true
     },
     langChange (e) {
       var _this = this
